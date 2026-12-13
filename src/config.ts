@@ -1,198 +1,219 @@
 import { homedir } from "node:os";
-import { join, basename, dirname } from "node:path";
-import { existsSync, readFileSync, mkdirSync, writeFileSync, chmodSync } from "node:fs";
-import { currentBranch } from "./git.ts";
+import { join, dirname, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import {
+  DEFAULT_BASE_URL,
+  pickCredential,
+  ensureFreshCredential,
+  updateConfigFile,
+  type CredentialSource,
+} from "@honcho-ai/harness-plugin-core";
+import { apiOrigin, codexLegacy, HOST, record, settings, stringValue, type SessionStrategy } from "./settings.ts";
 
-export type SessionStrategy = "per-directory" | "git-branch" | "chat-instance";
+export { findNearestGitRoot } from "./git.ts";
+export { memoryKey, sessionName } from "./session.ts";
+export type { SessionStrategy } from "./settings.ts";
 
-// codex-honcho shares the ~/.honcho/config.json file with the other Honcho
-// integrations. Codex-specific settings live under hosts.codex; root fields
-// are the fallback. At runtime we only read it; `install` is the one writer —
-// it persists the resolved API key + peer name here (merging, never clobbering
-// other integrations' settings) so the shared file is the source of truth.
-
-const HOST = "codex";
-
-function configPath(): string {
-  const dir = process.env.HONCHO_CONFIG_DIR || join(homedir(), ".honcho");
-  return join(dir, "config.json");
-}
-
-const BASE_URLS = {
-  production: "https://api.honcho.dev/v3",
-  local: "http://localhost:8000/v3",
-} as const;
-
-interface HostBlock {
-  apiKey?: string;
-  workspace?: string;
-  aiPeer?: string;
-  enabled?: boolean;
-  saveMessages?: boolean;
-  reasoningLevel?: string;
-  injectPerPrompt?: boolean;
-  sessionStrategy?: SessionStrategy;
-  endpoint?: { environment?: "production" | "local"; baseUrl?: string };
-}
-
-interface FileConfig extends HostBlock {
-  peerName?: string;
-  sessions?: Record<string, string>;
-  hosts?: Record<string, HostBlock>;
-  globalOverride?: boolean;
+export function configPath(): string {
+  return (
+    process.env.HONCHO_CONFIG_PATH || join(process.env.HONCHO_CONFIG_DIR || join(homedir(), ".honcho"), "config.json")
+  );
 }
 
 export interface Config {
   apiKey: string;
+  auth?: CredentialSource | "project";
+  baseUrl: string;
+  dashboardUrl?: string;
   peerName: string;
   workspace: string;
   aiPeer: string;
   enabled: boolean;
   saveMessages: boolean;
   reasoningLevel: string;
-  // Inject prompt-relevant context on every turn. Off by default — lean
-  // session-start context plus the MCP tools cover depth on demand.
   injectPerPrompt: boolean;
-  // How Honcho session names are derived (default per-directory).
   sessionStrategy: SessionStrategy;
-  endpoint?: { environment?: "production" | "local"; baseUrl?: string };
+  sessionName?: string;
+  splitSubmodules?: boolean;
   sessions?: Record<string, string>;
+  localConfig?: LocalConfigInfo;
 }
 
-function readFile(): FileConfig {
-  const path = configPath();
-  if (!existsSync(path)) return {};
-  try {
-    return JSON.parse(readFileSync(path, "utf-8")) as FileConfig;
-  } catch {
-    return {};
+export interface LocalConfigInfo {
+  path: string;
+  root: string;
+}
+
+export function findLocalConfig(cwd: string): LocalConfigInfo | null {
+  const home = resolve(homedir());
+  const globalPath = resolve(configPath());
+  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+    const path = join(dir, ".honcho", "config.json");
+    if (dir !== home && path !== globalPath && existsSync(path)) return { path, root: dir };
+    if (dirname(dir) === dir) return null;
   }
 }
 
-// Resolve the peer name: an explicit file value wins, else env, else OS user.
-// One source of truth shared by loadConfig (read) and install (save) so the
-// precedence can never drift between them.
-export function resolvePeerName(filePeer?: string): string {
-  return filePeer || process.env.HONCHO_PEER_NAME || process.env.USER || process.env.USERNAME || "user";
+function readFile(path: string): Record<string, unknown> {
+  const value = JSON.parse(readFileSync(path, "utf8"));
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected a JSON object");
+  return value;
 }
 
-// Returns null when there's no API key — callers exit quietly in that case.
-export function loadConfig(): Config | null {
-  const raw = readFile();
-  const host = raw.hosts?.[HOST];
-
-  const apiKey = process.env.HONCHO_API_KEY || host?.apiKey || raw.apiKey;
-  if (!apiKey) return null;
-
-  const peerName = resolvePeerName(raw.peerName);
-
-  const workspace = raw.globalOverride
-    ? raw.workspace ?? HOST
-    : host?.workspace ?? raw.workspace ?? HOST;
-  const aiPeer = raw.globalOverride
-    ? raw.aiPeer ?? HOST
-    : host?.aiPeer ?? raw.aiPeer ?? HOST;
-
-  return {
-    apiKey,
-    peerName,
-    workspace,
-    aiPeer,
-    enabled: (host?.enabled ?? raw.enabled) !== false,
-    saveMessages: (host?.saveMessages ?? raw.saveMessages) !== false,
-    reasoningLevel: host?.reasoningLevel ?? raw.reasoningLevel ?? "low",
-    injectPerPrompt: (host?.injectPerPrompt ?? raw.injectPerPrompt) === true,
-    sessionStrategy: host?.sessionStrategy ?? raw.sessionStrategy ?? "per-directory",
-    endpoint: host?.endpoint ?? raw.endpoint,
-    sessions: raw.sessions,
-  };
+// Keep diagnostics separate from credentials. Missing or invalid configuration
+// can still be inspected and repaired while the stdio server stays connected.
+export interface Project {
+  config: Config | null;
+  local: LocalConfigInfo | null;
+  overrides: string[];
+  notice?: string;
+  disabled?: boolean;
+  captureDisabled?: boolean;
+  invalid?: boolean;
 }
 
-// The currently-resolved key + peer, read straight from env/file (no defaults
-// applied). `install` uses this to decide what's missing and must be prompted.
-export function currentIdentity(): { apiKey?: string; peerName?: string } {
-  const raw = readFile();
-  return {
-    apiKey: process.env.HONCHO_API_KEY || raw.hosts?.[HOST]?.apiKey || raw.apiKey,
-    peerName: raw.peerName,
-  };
+export function resolveProject(cwd = process.cwd()): Project {
+  const local = findLocalConfig(cwd);
+  const state: Project = { config: null, local, overrides: [] };
+  let path = configPath();
+  try {
+    const file = existsSync(path) ? readFile(path) : {};
+    const global = settings(file);
+    const env = process.env;
+    const globalUrl = env.HONCHO_BASE_URL ? apiOrigin(env.HONCHO_BASE_URL) : (global.baseUrl ?? DEFAULT_BASE_URL);
+    if (local) path = local.path;
+    const repo = local ? settings(readFile(local.path), true) : {};
+    state.overrides = Object.keys(repo);
+    const values = { ...global, ...repo };
+    state.disabled = values.enabled === false;
+    state.captureDisabled = state.disabled || values.saveMessages === false;
+    const baseUrl = env.HONCHO_BASE_URL ? globalUrl : (repo.baseUrl ?? globalUrl);
+    const same = baseUrl === globalUrl;
+    // Never provide an untrusted project server with the global or environment
+    // key. A Codex OAuth grant can only authenticate the cloud origin.
+    const own = !repo.baseUrl || repo.baseUrl === baseUrl ? repo.apiKey : undefined;
+    const credential =
+      same && env.HONCHO_API_KEY
+        ? { token: env.HONCHO_API_KEY, source: "env" as const }
+        : own
+          ? { token: own, source: "project" as const }
+          : pickCredential(file, { host: HOST, baseUrl, legacy: codexLegacy, env: {} });
+    if (!credential || (!same && credential.source === "apiKey")) {
+      if (values.enabled === false) state.notice = "Honcho is disabled for this project.";
+      else
+        state.notice = !same
+          ? `Add an apiKey for ${baseUrl} to ${path}. Global credentials stay on ${globalUrl}.`
+          : `No Honcho credential for ${baseUrl}. Run codex-honcho setup or configure ${configPath()}.`;
+      return state;
+    }
+    const config: Config = {
+      apiKey: credential.token,
+      auth: credential.source,
+      baseUrl,
+      dashboardUrl: baseUrl === DEFAULT_BASE_URL ? undefined : same ? global.dashboardUrl : repo.dashboardUrl,
+      peerName: stringValue(env.HONCHO_PEER_NAME) ?? values.peerName ?? env.USER ?? env.USERNAME ?? "user",
+      workspace: stringValue(env.HONCHO_WORKSPACE) ?? values.workspace ?? HOST,
+      aiPeer: stringValue(env.HONCHO_AI_PEER) ?? values.aiPeer ?? HOST,
+      enabled: values.enabled !== false,
+      saveMessages: values.saveMessages !== false,
+      reasoningLevel: values.reasoningLevel ?? "low",
+      injectPerPrompt: values.injectPerPrompt === true,
+      sessionStrategy: values.sessionStrategy ?? "per-directory",
+      sessionName: repo.sessionName,
+      splitSubmodules: repo.splitSubmodules,
+      sessions: Object.fromEntries(
+        Object.entries(record(file.sessions)).filter((pair): pair is [string, string] => !!stringValue(pair[1])),
+      ),
+      localConfig: local ?? undefined,
+    };
+    return { ...state, config };
+  } catch {
+    return { ...state, invalid: true, notice: `Check the JSON and Honcho API origin in ${path}. Memory is paused.` };
+  }
 }
 
-// Persist key/peer into ~/.honcho/config.json, merging into the existing file:
-// existing root fields and every hosts.* block are preserved. We deliberately
-// do NOT seed hosts.codex defaults — writing an explicit workspace would pin it
-// and override a root-level `workspace` the user expects codex to inherit.
-// Returns the path written.
-export function saveConfig(patch: { apiKey?: string; peerName?: string }): string {
-  const raw = readFile();
-  if (patch.apiKey) raw.apiKey = patch.apiKey;
-  if (patch.peerName) raw.peerName = patch.peerName;
+export function loadConfig(cwd = process.cwd()): Config | null {
+  return resolveProject(cwd).config;
+}
 
-  // The file holds the API key, so keep it user-only. mode on mkdir/write only
-  // applies when they create the target; chmod then enforces 0600 even if the
-  // file already existed with looser perms. (We don't re-chmod the shared
-  // ~/.honcho dir — the honcho CLI owns it and intentionally creates it 0755.)
+export async function saveConfig(patch: {
+  apiKey?: string;
+  peerName?: string;
+  workspace?: string;
+  aiPeer?: string;
+  baseUrl?: string;
+  sessionStrategy?: SessionStrategy;
+}): Promise<string> {
   const path = configPath();
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  writeFileSync(path, JSON.stringify(raw, null, 2) + "\n", { mode: 0o600 });
-  chmodSync(path, 0o600);
+  if (existsSync(path)) {
+    try {
+      readFile(path);
+    } catch {
+      throw new Error(`Invalid Honcho configuration in ${path}.`);
+    }
+  }
+  await updateConfigFile(path, (file) => {
+    if (file.schemaVersion > 2 || file.hosts?.codex?.schemaVersion > 2)
+      throw new Error("Update codex-honcho before changing this newer configuration.");
+    const current = settings(file);
+    const hosts = record(file.hosts);
+    const block = record(hosts[HOST]);
+    // Migrate just Codex on an explicit edit. Never persist env or local values.
+    const next: Record<string, unknown> = { ...block, ...current, ...patch, schemaVersion: 2 };
+    if (patch.baseUrl && patch.baseUrl !== (current.baseUrl ?? DEFAULT_BASE_URL)) {
+      delete next.dashboardUrl;
+      if (!patch.apiKey) delete next.apiKey;
+    }
+    if (patch.apiKey) {
+      delete next.oauth;
+      delete next.auth;
+    }
+    delete next.endpoint;
+    file.hosts = { ...hosts, [HOST]: next };
+  });
   return path;
-}
-
-function baseUrl(config: Config): string {
-  const ep = config.endpoint;
-  if (ep?.baseUrl) return ep.baseUrl.endsWith("/v3") ? ep.baseUrl : `${ep.baseUrl}/v3`;
-  if (ep?.environment === "local") return BASE_URLS.local;
-  return BASE_URLS.production;
 }
 
 export function honchoClientOptions(config: Config) {
   return {
     apiKey: config.apiKey,
-    baseURL: baseUrl(config),
+    baseURL: config.baseUrl,
     workspaceId: config.workspace,
     timeout: 8000,
     maxRetries: 1,
   };
 }
 
-function slug(s: string): string {
-  return s.toLowerCase().replace(/[^a-z0-9-_]/g, "-");
+export async function refreshCredential(config: Config): Promise<void> {
+  if (config.auth !== "oauth") return;
+  const fresh = await ensureFreshCredential({
+    path: configPath(),
+    host: HOST,
+    baseUrl: config.baseUrl,
+    legacy: codexLegacy,
+    env: {},
+  });
+  if (fresh?.source !== "oauth" || fresh.expired || fresh.reauthRequired)
+    throw new Error("Renew the Codex Honcho sign-in.");
+  config.apiKey = fresh.token;
 }
 
-// Honcho session name. An explicit sessions[cwd] override always wins; otherwise
-// derived per strategy:
-//   per-directory  → <repo>                 (one session per project dir)
-//   git-branch     → <repo>-<branch>        (per branch; falls back to repo)
-//   chat-instance  → <repo>-<short id>      (one session per Codex conversation)
-// No peer prefix — the workspace already isolates a user's data.
-export function sessionName(config: Config, cwd: string, sessionId?: string): string {
-  const override = config.sessions?.[cwd];
-  if (override) return override;
-
-  const repo = slug(basename(cwd));
-  switch (config.sessionStrategy) {
-    case "git-branch": {
-      const branch = currentBranch(cwd);
-      return branch ? `${repo}-${slug(branch)}` : repo;
-    }
-    case "chat-instance":
-      return sessionId ? `${repo}-${slug(sessionId).slice(0, 8)}` : repo;
-    case "per-directory":
-    default:
-      return repo;
+export function honchoSessionUrl(config: Config, session: string | null): string | null {
+  if (config.baseUrl === DEFAULT_BASE_URL) {
+    const root = `https://app.honcho.dev/explore?workspace=${encodeURIComponent(config.workspace)}&view=sessions`;
+    return session ? root + "&session=" + encodeURIComponent(session) : root;
   }
-}
-
-// Stable key for cursor/cache/queue files: the Codex session id when present,
-// else the derived session name.
-export function memoryKey(config: Config, cwd: string, sessionId?: string): string {
-  return sessionId || sessionName(config, cwd, sessionId);
-}
-
-// Deep link into the Honcho GUI for a given session. The web app lives at the
-// production host regardless of the API endpoint, so we hardcode it (matching
-// the other Honcho integrations).
-export function honchoSessionUrl(workspace: string, session: string): string {
-  return `https://app.honcho.dev/explore?workspace=${encodeURIComponent(workspace)}&view=sessions&session=${encodeURIComponent(session)}`;
+  const template = config.dashboardUrl;
+  if (!template || !/^https?:\/\//i.test(template) || /[\s\u0000-\u001f\u007f-\u009f\\]/.test(template)) return null;
+  if (!session && template.includes("{session}")) return null;
+  try {
+    const url = new URL(
+      template
+        .replaceAll("{workspace}", encodeURIComponent(config.workspace))
+        .replaceAll("{session}", encodeURIComponent(session ?? "")),
+    );
+    return url.username || url.password ? null : url.href;
+  } catch {
+    return null;
+  }
 }

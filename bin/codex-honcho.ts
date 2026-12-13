@@ -10,10 +10,12 @@ import {
   DEFAULT_HOOKS_PATH,
   DEFAULT_CONFIG_PATH,
 } from "../src/connectors/codex.ts";
-import { installMcpServer, removeMcpServer, type McpIdentity } from "../src/connectors/mcp.ts";
+import { installMcpServer, removeMcpServer, type McpCommand } from "../src/connectors/mcp.ts";
 import { installSkill, removeSkill, hasSkill } from "../src/connectors/skill.ts";
-import { loadConfig, memoryKey, currentIdentity, saveConfig, resolvePeerName, sessionName, honchoSessionUrl } from "../src/config.ts";
-import { pendingCount } from "../src/queue.ts";
+import { resolveProject } from "../src/config.ts";
+import { status, setSetting, setup } from "../src/status.ts";
+import { importRollouts } from "../src/import.ts";
+import { runMcpServer } from "../src/mcp.ts";
 
 const command = process.argv[2] ?? "";
 
@@ -50,17 +52,6 @@ async function runHook(verb: string): Promise<void> {
   }
 }
 
-function mcpIdentity(): McpIdentity | null {
-  const config = loadConfig();
-  if (!config) return null;
-  return {
-    apiKey: config.apiKey,
-    userName: config.peerName,
-    workspaceId: config.workspace,
-    assistantName: config.aiPeer,
-  };
-}
-
 // The shell command each Codex hook runs. Wire hooks to an entry's *absolute*
 // path (PATH-independent; Codex's hook runner may have a minimal PATH). The
 // bundled build is JS run under `node` (no bun required); a local/dev clone is
@@ -68,6 +59,12 @@ function mcpIdentity(): McpIdentity | null {
 function hookInvoke(entry: string): (verb: string) => string {
   const runner = entry.endsWith(".ts") ? "bun run" : "node";
   return (verb) => `${runner} ${JSON.stringify(entry)} ${verb}`;
+}
+
+function mcpInvoke(entry: string): McpCommand {
+  return entry.endsWith(".ts")
+    ? { command: "bun", args: ["run", entry, "mcp"] }
+    : { command: "node", args: [entry, "mcp"] };
 }
 
 // Resolve the entry the hooks should point at. A dev/clone `.ts` entry lives in
@@ -96,68 +93,92 @@ function stableEntry(): string {
   return dest;
 }
 
-// Persist the resolved key + peer into ~/.honcho/config.json when a key is
-// already present (HONCHO_API_KEY env, hosts.codex, or root apiKey). install
-// never prompts — key entry lives in `honcho init`. No key → save nothing; the
-// caller installs hooks/skill and skips MCP registration.
-function persistHonchoConfig(): void {
-  const { apiKey, peerName } = currentIdentity();
-  if (!apiKey) return;
-  console.log(`Saved Honcho config → ${saveConfig({ apiKey, peerName: resolvePeerName(peerName) })}`);
+const cwd = process.cwd();
+const print = (value: unknown) => console.log(JSON.stringify(value, null, 2));
+
+async function main() {
+  switch (command) {
+    case "install": {
+      // Stage the bundle to a stable home BEFORE installing the skill, while
+      // process.argv[1] still points at the original (npx) dist with its assets.
+      const entry = stableEntry();
+      installMcpServer(mcpInvoke(entry));
+      console.log(`Registered Honcho MCP server → ${DEFAULT_CONFIG_PATH}`);
+      installCodexHooks({ invoke: hookInvoke(entry) });
+      console.log(`Installed Codex hooks → ${DEFAULT_HOOKS_PATH}`);
+      console.log(`Enabled [features].hooks → ${DEFAULT_CONFIG_PATH}`);
+      console.log(`Installed memory skill → ${installSkill()}`);
+      const { local, notice } = resolveProject(cwd);
+      if (local) console.log(`Project settings in ${local.path} override global defaults.`);
+      if (notice) console.log(notice);
+      break;
+    }
+    case "remove":
+    case "uninstall": {
+      const hooksGone = removeCodexHooks();
+      const mcpGone = removeMcpServer();
+      const skillGone = removeSkill();
+      // Drop the staged bundle home (no-op for a dev/clone install, which has none).
+      const stagedHome = join(codexHome(), "honcho");
+      const stagedGone = existsSync(stagedHome);
+      if (stagedGone) rmSync(stagedHome, { recursive: true, force: true });
+      console.log(
+        hooksGone || mcpGone || skillGone || stagedGone
+          ? "Removed codex-honcho hooks, MCP registration, and skill."
+          : "No codex-honcho install found.",
+      );
+      break;
+    }
+    case "status": {
+      console.log(hasCodexHooks() ? "codex-honcho hooks: installed" : "codex-honcho hooks: not installed");
+      console.log(hasSkill() ? "memory skill: installed" : "memory skill: not installed");
+      const info = status(cwd);
+      if (info.localConfig) console.log(`repo-local config: ${info.localConfig}`);
+      if (info.notice) console.log(info.notice);
+      if (info.current) {
+        const c = info.current;
+        console.log(
+          `honcho config: found (${c.auth})\nserver: ${c.baseUrl}\nworkspace: ${c.workspace}\npeers: ${c.peerName} / ${c.aiPeer}`,
+        );
+        console.log(
+          `session: ${c.session ?? "unknown"} (${c.sessionStrategy})\nscopes: ${c.scopes.join(", ")}\nsave messages: ${c.saveMessages}`,
+        );
+        if (c.pending !== null) console.log(`queue: ${c.pending} pending upload`);
+        if (c.sessionUrl) console.log(`view in Honcho: ${c.sessionUrl}`);
+      }
+      break;
+    }
+    case "config":
+      print(status(cwd));
+      break;
+    case "set": {
+      const result = await setSetting(cwd, process.argv[3], process.argv[4], process.argv[5] === "--yes");
+      print(result);
+      if (!result.success) process.exitCode = 1;
+      break;
+    }
+    case "setup":
+      await setup(resolveProject(cwd), (await readStdin()).trim());
+      console.log("Saved the Codex API key.");
+      break;
+    case "import":
+      if ((await importRollouts(process.argv.slice(3))).failed) process.exitCode = 1;
+      break;
+    case "mcp":
+      await runMcpServer(cwd);
+      break;
+    default:
+      if (isVerb(command)) await runHook(command);
+      else
+        console.log(
+          "codex-honcho install | status | config | set FIELD VALUE [--yes] | setup (key via stdin) | import [--days N] [--workspace NAME] [--yes] | remove",
+        );
+  }
 }
 
-switch (command) {
-  case "install": {
-    persistHonchoConfig();
-    // Stage the bundle to a stable home BEFORE installing the skill, while
-    // process.argv[1] still points at the original (npx) dist with its assets.
-    const entry = stableEntry();
-    installCodexHooks({ invoke: hookInvoke(entry) });
-    console.log(`Installed Codex hooks → ${DEFAULT_HOOKS_PATH}`);
-    console.log(`Enabled [features].hooks → ${DEFAULT_CONFIG_PATH}`);
-    console.log(`Installed memory skill → ${installSkill()}`);
-    const id = mcpIdentity();
-    if (id) {
-      installMcpServer(id);
-      console.log(`Registered Honcho MCP (mcp.honcho.dev) → ${DEFAULT_CONFIG_PATH}`);
-    } else {
-      console.log("Skipped MCP registration — no Honcho API key found. Run `honcho init`, then re-run install.");
-    }
-    break;
-  }
-  case "remove":
-  case "uninstall": {
-    const hooksGone = removeCodexHooks();
-    const mcpGone = removeMcpServer();
-    const skillGone = removeSkill();
-    // Drop the staged bundle home (no-op for a dev/clone install, which has none).
-    const stagedHome = join(codexHome(), "honcho");
-    const stagedGone = existsSync(stagedHome);
-    if (stagedGone) rmSync(stagedHome, { recursive: true, force: true });
-    console.log(hooksGone || mcpGone || skillGone || stagedGone ? "Removed codex-honcho hooks, MCP registration, and skill." : "No codex-honcho install found.");
-    break;
-  }
-  case "status": {
-    console.log(hasCodexHooks() ? "codex-honcho hooks: installed" : "codex-honcho hooks: not installed");
-    console.log(hasSkill() ? "memory skill: installed" : "memory skill: not installed");
-    const cfg = loadConfig();
-    console.log(cfg ? "honcho config: found" : "honcho config: missing (run `honcho init`)");
-    if (cfg) {
-      const key = memoryKey(cfg, process.cwd());
-      console.log(`queue (${key}): ${pendingCount(key)} pending upload`);
-      // Deep link to inspect what actually landed server-side. We have no live
-      // Codex session id here, so chat-instance can't resolve to one session —
-      // link to the session for the other strategies, else the workspace view.
-      const link =
-        cfg.sessionStrategy === "chat-instance"
-          ? honchoSessionUrl(cfg.workspace, "").replace(/&session=$/, "")
-          : honchoSessionUrl(cfg.workspace, sessionName(cfg, process.cwd()));
-      console.log(`view in Honcho: ${link}`);
-    }
-    break;
-  }
-  default:
-    await runHook(command);
+try {
+  await main();
+} catch (error) {
+  console.error(error instanceof Error ? error.message : "Honcho command failed");
+  process.exitCode = 1;
 }
-
-process.exit(0);

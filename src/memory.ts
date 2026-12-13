@@ -1,29 +1,48 @@
 import { Honcho } from "@honcho-ai/sdk";
-import { honchoClientOptions, type Config } from "./config.ts";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { honchoClientOptions, refreshCredential, type Config } from "./config.ts";
+import { sessionScopes } from "./session.ts";
+import { stateDir } from "./state.ts";
 
-async function sessionAndPeers(config: Config, name: string) {
-  const honcho = new Honcho(honchoClientOptions(config));
+export async function clientFor(config: Config, timeout = 8000) {
+  await refreshCredential(config);
+  return new Honcho({ ...honchoClientOptions(config), timeout });
+}
+
+// SessionStart can be skipped, or a chat can change its destination before
+// Stop. Check membership on first use of each route. Reattaching an existing
+// scope schedules an expensive backfill of the shared session's history.
+export async function getSession(config: Config, name: string, cwd: string, key: string) {
+  const honcho = await clientFor(config);
+  const scopes = sessionScopes(config, cwd);
+  const dir = stateDir("joined");
+  const marker = join(dir, key);
+  let joined = false;
+  try {
+    joined = readFileSync(marker, "utf8") === JSON.stringify(scopes);
+  } catch {
+    /* first visit */
+  }
+  const open = async () => {
+    if (joined) return honcho.session(name);
+    const page = await honcho.sessions({ filters: { id: name }, includeScopes: true, size: 1 });
+    const current = page.items.find((item) => item.id === name);
+    const missing = scopes.filter((scope) => !current?.scopes?.includes(scope));
+    const session = await honcho.session(name, {
+      peers: [config.peerName, config.aiPeer],
+      ...(missing.length ? { scopes: missing } : {}),
+    });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(marker, JSON.stringify(scopes), { mode: 0o600 });
+    return session;
+  };
   const [session, userPeer, aiPeer] = await Promise.all([
-    honcho.session(name),
+    open(),
     honcho.peer(config.peerName),
     honcho.peer(config.aiPeer),
   ]);
   return { session, userPeer, aiPeer };
-}
-
-// Deliberate session creation — run once at SessionStart. addPeers materializes
-// the session server-side and associates both peers (unified observation: the
-// user models themselves). The write path doesn't repeat this.
-export async function createSession(config: Config, name: string) {
-  const handles = await sessionAndPeers(config, name);
-  await handles.session.addPeers([handles.userPeer, handles.aiPeer]);
-  return handles;
-}
-
-// Write path: get handles without re-adding peers. The session was created at
-// SessionStart; messages from these peers associate with it on addMessages.
-export async function getSession(config: Config, name: string) {
-  return sessionAndPeers(config, name);
 }
 
 interface ContextResult {

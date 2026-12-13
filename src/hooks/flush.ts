@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { mkdirSync, writeFileSync, unlinkSync, readFileSync } from "node:fs";
-import { loadConfig, sessionName, memoryKey } from "../config.ts";
+import { loadConfig, sessionName, memoryKey, type Config } from "../config.ts";
 import { getSession } from "../memory.ts";
 import { readQueue, sentCount, setSentCount, queueDir, safe, type QueueEntry } from "../queue.ts";
 
@@ -106,23 +106,31 @@ function releaseLock(key: string): void {
   }
 }
 
-// Background worker: drain pending queue entries to Honcho, in order, and
+// Manual flush: drain pending queue entries to Honcho, in order, and
 // advance the sent marker only on success so failures retry next time.
 export async function flush(input: FlushInput): Promise<string> {
-  const config = loadConfig();
+  const cwd = input.cwd || process.cwd();
+  const config = loadConfig(cwd);
   if (!config || !config.enabled || !config.saveMessages) return "";
 
-  const cwd = input.cwd || process.cwd();
-  const name = sessionName(config, cwd, input.session_id);
-  const key = memoryKey(config, cwd, input.session_id);
+  await drain(config, cwd, input.session_id);
+  return "";
+}
 
-  if (!acquireLock(key)) return "";
+// Consume the same resolved destination used at capture time, even if the
+// project configuration changes during an upload or an import overrides it.
+export async function drain(config: Config, cwd: string, id?: string): Promise<boolean> {
+  if (!config.enabled || !config.saveMessages) return false;
+  const name = sessionName(config, cwd, id);
+  const key = memoryKey(config, cwd, id);
+
+  if (!acquireLock(key)) return false;
   try {
     const all = readQueue(key);
     const start = sentCount(key);
-    if (all.length - start <= 0) return "";
+    if (all.length - start <= 0) return true;
 
-    const { session, userPeer, aiPeer } = await getSession(config, name);
+    const { session, userPeer, aiPeer } = await getSession(config, name, cwd, key);
     let batch: PeerMessage[] = [];
 
     // Drain pending entries in order, flushing only at entry boundaries so the
@@ -146,5 +154,5 @@ export async function flush(input: FlushInput): Promise<string> {
   } finally {
     releaseLock(key);
   }
-  return "";
+  return true;
 }

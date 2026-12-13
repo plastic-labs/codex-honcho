@@ -25,7 +25,7 @@ test("matches Codex's 'Bash' tool name (the flood bug) and filters read-only", (
 
 test("trivial match respects word boundaries", () => {
   // "catalog" must not be skipped just because it starts with "cat".
-  expect(summarizeTool("Bash", { command: "catalog --build" })).toBe("ran: catalog --build");
+  expect(summarizeTool("Bash", { command: "catalog --build" })).toBe("ran: catalog");
 });
 
 test("extracts edited files from an apply_patch", () => {
@@ -44,4 +44,9 @@ test("never records Honcho's own MCP calls (circular)", () => {
 
 test("empty tool name yields nothing", () => {
   expect(summarizeTool("", {})).toBe("");
+});
+
+test("keeps shell arguments and inline credentials out of memory", () => {
+  expect(summarizeTool("Bash", { command: "curl -H 'Authorization: Bearer fixture'" })).toBe("ran: curl");
+  expect(summarizeTool("Bash", { command: "HONCHO_API_KEY=fixture bun test" })).toBe("");
 });

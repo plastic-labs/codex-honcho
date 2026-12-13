@@ -35,7 +35,7 @@ jobs:
   release:
     # Dispatch runs the workflow definition from the selected ref; only the
     # reviewed copy on main may stage a release.
-    if: github.ref == 'refs/heads/main'
+    if: github.repository == 'plastic-labs/codex-honcho' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Matches the environment on the npm trusted publisher config, and limits
