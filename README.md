@@ -8,18 +8,29 @@
 
 **Persistent memory for [OpenAI Codex](https://developers.openai.com/codex), powered by [Honcho](https://honcho.dev) from Plastic Labs.**
 
-This fork uses Codex lifecycle hooks and a local MCP server. Use one workspace across projects or give a directory its own workspace, peers, server and session strategy. The CLI, hooks, imports and MCP tools resolve the same settings.
+Codex lifecycle hooks save conversations and restore context. A local MCP server lets Codex search that memory. Use one workspace across projects or give a directory its own workspace, peers, server and session strategy. The CLI, hooks, imports and MCP tools resolve the same settings.
 
-## Install this checkout
+## Install
 
-Use Node.js 22 and npm with Codex. Run the installer from this checkout to get the fork's changes. The npm badge above tracks the upstream package.
+Use Node.js 22 and npm with Codex. To install the published release, run
 
 ```bash
-./install.sh
+npm install -g @honcho-ai/codex-honcho
+codex-honcho install
+```
+
+### Install from source
+
+To try changes before they reach npm, run these commands in your checkout. They work in PowerShell and Unix shells.
+
+```bash
+npm ci
+npm run build
+node dist/codex-honcho.mjs install
 node dist/codex-honcho.mjs status
 ```
 
-The script runs `npm ci`, builds the standalone Node bundle and installs a stable copy under `~/.codex/honcho`. It registers the hooks, local MCP server and memory skill even if you still need a key. Restart Codex and review the hooks. To update the installed copy after editing, run the installer again.
+On macOS and Linux, `./install.sh` combines the first three steps. The installer stages a standalone Node bundle under `~/.codex/honcho` and registers the hooks, local MCP server and memory skill even if you still need a key. Restart Codex and review the hooks with `/hooks` in the Codex CLI. Repeat the installation after updating the checkout.
 
 The examples below use `codex-honcho` for the CLI. From a checkout substitute `node dist/codex-honcho.mjs`. You can also run the installed copy directly with `node ~/.codex/honcho/codex-honcho.mjs`.
 
@@ -146,7 +157,7 @@ Use the optional `scope` argument on `chat` or `get_representation` to limit rec
 
 - `SessionStart` loads a short memory snapshot. Startup, resume, clear, compaction and fork are supported. `UserPromptSubmit` can reuse cached context when `injectPerPrompt` is enabled.
 - `PostToolUse` queues brief tool observations. Shell summaries omit arbitrary arguments. `Stop`, `PreCompact` and `SessionEnd` capture new conversation turns and flush pending messages inline. Honcho failures leave unsent entries queued for retry.
-- A single position per live transcript prevents replay across destination changes. Queue, context and membership records are isolated by API origin, workspace, peers, session and thread. The local outbox retains message text under `~/.honcho/codex/queue`. Protect it like your transcripts.
+- A single position per live transcript prevents replay across destination changes. Queue, context and membership records are isolated by API origin, workspace, peers, session and thread. If a hook omits the thread ID, the path of the project config keeps same-named projects separate. The local outbox retains message text under `~/.honcho/codex/queue`. Protect it like your transcripts.
 - On upgrade, existing cursor counts are reused. Old queues lack a verifiable destination and remain on disk without automatic forwarding. Drain any pending messages with the previous version before switching when possible.
 
 The installer stages the bundle under `~/.codex/honcho/`, merges hook registrations into `hooks.json`, enables the hooks feature and registers a local stdio server in `config.toml`. The skill lives under `skills/honcho-memory/`. Set `CODEX_HOME` to change this root. Removal leaves Honcho data, credentials and the shared hooks feature flag intact.

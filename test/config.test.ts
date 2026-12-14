@@ -437,6 +437,31 @@ test("queue and context identities distinguish routes including same-named sessi
   expect(new Set(keys).size).toBe(keys.length);
 });
 
+test("hooks without a thread ID isolate same-named projects using inherited credentials", () => {
+  writeConfig({ apiKey: "key", workspace: "shared" });
+  const first = join(dir, "one", "service");
+  const second = join(dir, "two", "service");
+  writeLocalConfig(first, { workspace: "shared" });
+  writeLocalConfig(second, { workspace: "shared" });
+  const a = loadConfig(first)!;
+  const b = loadConfig(second)!;
+  expect(sessionName(a, first)).toBe(sessionName(b, second));
+  expect(memoryKey(a, first)).not.toBe(memoryKey(b, second));
+  expect(memoryKey(a, first)).toBe(memoryKey(a, join(first, "src")));
+});
+
+test("malformed local fields cannot override typed global defaults", () => {
+  writeConfig({ apiKey: "key", enabled: false, saveMessages: false, sessionStrategy: "per-repo", peerName: "global" });
+  const repo = join(dir, "service");
+  writeLocalConfig(repo, {
+    hosts: { codex: { enabled: "yes", saveMessages: 1, sessionStrategy: "invalid", peerName: "   " } },
+  });
+  expect(loadConfig(repo)).toMatchObject({
+    enabled: false, saveMessages: false, sessionStrategy: "per-repo", peerName: "global",
+  });
+  expect(resolveProject(repo).overrides).toEqual([]);
+});
+
 test("inherited per-repo strategy splits worktrees and shares the common repository scope", () => {
   const repo = join(dir, "app");
   const tree = join(repo, "feature");

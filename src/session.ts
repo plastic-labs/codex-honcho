@@ -63,7 +63,9 @@ export function memoryKey(config: Config, cwd: string, sessionId?: string): stri
     config.aiPeer,
     sessionName(config, cwd, sessionId),
     sessionId,
-    config.auth === "project" ? config.localConfig?.path : undefined,
+    // Without a thread ID, unrelated projects may share every other field
+    // (for example, two checkouts named "service" in the same workspace).
+    config.auth === "project" || !sessionId ? config.localConfig?.path : undefined,
   ];
   return "route-" + createHash("sha256").update(JSON.stringify(route)).digest("hex");
 }
