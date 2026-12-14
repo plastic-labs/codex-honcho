@@ -1,6 +1,6 @@
 import { homedir } from "node:os";
 import { join, dirname, resolve } from "node:path";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import {
   DEFAULT_BASE_URL,
   pickCredential,
@@ -44,12 +44,26 @@ export interface LocalConfigInfo {
   root: string;
 }
 
+// The process cwd can be canonical even when HOME or HONCHO_CONFIG_DIR
+// contains a symlink, such as /var pointing at /private/var on macOS.
+function sameLocation(a: string, b: string): boolean {
+  if (a === b) return true;
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    // First-time setup may not have created the global file yet.
+    return false;
+  }
+}
+
 export function findLocalConfig(cwd: string): LocalConfigInfo | null {
   const home = resolve(homedir());
   const globalPath = resolve(configPath());
   for (let dir = resolve(cwd); ; dir = dirname(dir)) {
     const path = join(dir, ".honcho", "config.json");
-    if (dir !== home && path !== globalPath && existsSync(path)) return { path, root: dir };
+    if (existsSync(path) && !sameLocation(dir, home) && !sameLocation(path, globalPath)) {
+      return { path, root: dir };
+    }
     if (dirname(dir) === dir) return null;
   }
 }

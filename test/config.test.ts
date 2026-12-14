@@ -1,5 +1,5 @@
 import { test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, basename } from "node:path";
 import { tmpdir } from "node:os";
 import { status, setSetting, setup } from "../src/status.ts";
@@ -242,6 +242,22 @@ test("redirected global config is never mistaken for a repo-local overlay", () =
   const cfg = loadConfig(repo)!;
   expect(cfg.workspace).toBe("global-ws");
   expect(cfg.localConfig).toBeUndefined();
+});
+
+test("a symlinked global configuration directory stays writable during first-time setup", async () => {
+  const home = join(dir, "home");
+  const alias = join(dir, "alias");
+  const repo = join(home, "checkout");
+  mkdirSync(repo, { recursive: true });
+  symlinkSync(home, alias, "junction");
+  process.env.HONCHO_CONFIG_DIR = join(alias, ".honcho");
+  await setSetting(repo, "baseUrl", "http://localhost:8000", true);
+  expect(resolveProject(repo).local).toBeNull();
+  await setSetting(repo, "workspace", "shared", true);
+  await setup(resolveProject(repo), "fixture-key");
+  expect(loadConfig(repo)).toMatchObject({ workspace: "shared", auth: "apiKey" });
+  writeLocalConfig(repo, { workspace: "local" });
+  expect(loadConfig(repo)?.workspace).toBe("local");
 });
 
 test("saveConfig writes only the global file while a local overlay is active", async () => {
