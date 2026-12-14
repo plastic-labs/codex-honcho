@@ -1,8 +1,22 @@
-import { Honcho } from "@honcho-ai/sdk";
+import { HonchoError } from "@honcho-ai/sdk";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import { honchoClientOptions, loadConfig } from "./config.ts";
+import { resolveProject } from "./config.ts";
+import { clientFor } from "./memory.ts";
+import { status, setSetting, FIELDS } from "./status.ts";
+
+const scopeSchema = {
+  description: "Limit recall to one or more named repository or machine scopes from get_config.",
+  oneOf: [{ type: "string" }, { type: "array", items: { type: "string" } }],
+};
+
+function scopeOption(input: unknown) {
+  if (input === undefined) return {};
+  const list = Array.isArray(input) ? input : [input];
+  if (!list.length || !list.every((s) => typeof s === "string" && s.trim())) throw new Error("Invalid scope");
+  return { scope: list.map((s) => s.trim()) };
+}
 
 // Match the hosted Honcho MCP's core memory-tool interface so existing prompts
 // and the bundled skill keep working, while routing through the resolved local
@@ -10,7 +24,8 @@ import { honchoClientOptions, loadConfig } from "./config.ts";
 export const HONCHO_TOOLS = [
   {
     name: "search",
-    description: "Semantic search across messages. With no scope params, searches the active workspace; peer_id or session_id narrows the search.",
+    description:
+      "Semantic search across messages. With no scope params, searches the active workspace; peer_id or session_id narrows the search.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -32,7 +47,12 @@ export const HONCHO_TOOLS = [
         query: { type: "string", description: "Natural-language question." },
         target_peer_id: { type: "string", description: "Optional target for a directional representation query." },
         session_id: { type: "string", description: "Optional session scope." },
-        reasoning_level: { type: "string", enum: ["minimal", "low", "medium", "high", "max"], description: "Reasoning effort." },
+        scope: scopeSchema,
+        reasoning_level: {
+          type: "string",
+          enum: ["minimal", "low", "medium", "high", "max"],
+          description: "Reasoning effort.",
+        },
       },
       required: ["peer_id", "query"],
     },
@@ -62,6 +82,7 @@ export const HONCHO_TOOLS = [
         peer_id: { type: "string", description: "The observer peer." },
         target_peer_id: { type: "string", description: "Optional target peer." },
         session_id: { type: "string", description: "Optional session scope." },
+        scope: scopeSchema,
         search_query: { type: "string", description: "Optional semantic filter for conclusions." },
         max_conclusions: { type: "number", description: "Optional maximum conclusions." },
       },
@@ -126,6 +147,29 @@ export const HONCHO_TOOLS = [
     },
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
   },
+  {
+    name: "get_config",
+    description:
+      "Inspect this project's active Honcho destination, scopes, session link and overrides, without secrets.",
+    inputSchema: { type: "object" as const, properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: "set_config",
+    description:
+      "Change a global Codex setting. Never pass a secret. Confirm workspace or server changes with the user first. Switching servers clears the saved key and dashboard.",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        field: { type: "string", enum: FIELDS },
+        value: { type: "string" },
+        confirm: { type: "boolean" },
+      },
+      required: ["field", "value"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+  },
 ];
 
 function json(value: unknown) {
@@ -147,22 +191,34 @@ function failure(error: unknown) {
 // override is configured, so process.cwd() identifies the nearest repo-local
 // .honcho/config.json and its project-specific endpoint/workspace.
 export async function runMcpServer(cwd: string = process.cwd()): Promise<void> {
-  const config = loadConfig(cwd);
-  if (!config || !config.enabled) throw new Error("Honcho is not configured for this workspace");
-
-  const honcho = new Honcho(honchoClientOptions(config));
   const server = new Server(
     { name: "codex-honcho", version: "0.1.1" },
     {
       capabilities: { tools: {} },
-      instructions: "Use these tools to recall and maintain Honcho memory. Prefer read-only lookup tools before creating or deleting conclusions.",
+      instructions:
+        "Use these tools to recall and maintain Honcho memory. Prefer read-only lookup tools before creating or deleting conclusions.",
     },
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...HONCHO_TOOLS] }));
   server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
     const args = params.arguments ?? {};
+    const project = resolveProject(cwd);
+    if (params.name === "get_config") {
+      const info = status(cwd, process.env.CODEX_THREAD_ID, project);
+      return { ...json(info), structuredContent: info };
+    }
+    if (params.name === "set_config") {
+      try {
+        return json(await setSetting(cwd, args.field, args.value, args.confirm === true));
+      } catch (error) {
+        return failure(error);
+      }
+    }
+    const { config, notice } = project;
+    if (!config?.enabled) return failure(notice ?? "Honcho is disabled for this project.");
     try {
+      const honcho = await clientFor(config, params.name === "chat" ? 45000 : 15000);
       switch (params.name) {
         case "search": {
           const query = String(args.query);
@@ -171,18 +227,21 @@ export async function runMcpServer(cwd: string = process.cwd()): Promise<void> {
             : args.peer_id
               ? await (await honcho.peer(String(args.peer_id))).search(query)
               : await honcho.search(query);
-          return json(messages.map((message) => ({
-            id: message.id,
-            content: message.content,
-            peerId: message.peerId,
-            sessionId: message.sessionId,
-            createdAt: message.createdAt,
-          })));
+          return json(
+            messages.map((message) => ({
+              id: message.id,
+              content: message.content,
+              peerId: message.peerId,
+              sessionId: message.sessionId,
+              createdAt: message.createdAt,
+            })),
+          );
         }
         case "chat": {
           const peer = await honcho.peer(String(args.peer_id));
           const session = args.session_id ? await honcho.session(String(args.session_id)) : undefined;
           const response = await peer.chat(String(args.query), {
+            ...scopeOption(args.scope),
             ...(args.target_peer_id ? { target: String(args.target_peer_id) } : {}),
             ...(session ? { session } : {}),
             reasoningLevel: args.reasoning_level ? String(args.reasoning_level) : config.reasoningLevel,
@@ -211,6 +270,7 @@ export async function runMcpServer(cwd: string = process.cwd()): Promise<void> {
             ...(args.session_id ? { session: String(args.session_id) } : {}),
             ...(args.search_query ? { searchQuery: String(args.search_query) } : {}),
             ...(typeof args.max_conclusions === "number" ? { maxConclusions: args.max_conclusions } : {}),
+            ...scopeOption(args.scope),
             includeMostFrequent: true,
           });
           return text(representation);
@@ -220,7 +280,12 @@ export async function runMcpServer(cwd: string = process.cwd()): Promise<void> {
           const scope = peer.conclusionsOf(String(args.target_peer_id ?? args.peer_id));
           const result = await scope.list();
           return json({
-            items: result.items.map((item) => ({ id: item.id, content: item.content, sessionId: item.sessionId, createdAt: item.createdAt })),
+            items: result.items.map((item) => ({
+              id: item.id,
+              content: item.content,
+              sessionId: item.sessionId,
+              createdAt: item.createdAt,
+            })),
             total: result.total,
             page: result.page,
             pages: result.pages,
@@ -229,18 +294,33 @@ export async function runMcpServer(cwd: string = process.cwd()): Promise<void> {
         case "query_conclusions": {
           const peer = await honcho.peer(String(args.peer_id));
           const scope = peer.conclusionsOf(String(args.target_peer_id ?? args.peer_id));
-          const results = await scope.query(String(args.query), typeof args.top_k === "number" ? args.top_k : undefined);
-          return json(results.map((item) => ({ id: item.id, content: item.content, sessionId: item.sessionId, createdAt: item.createdAt })));
+          const results = await scope.query(
+            String(args.query),
+            typeof args.top_k === "number" ? args.top_k : undefined,
+          );
+          return json(
+            results.map((item) => ({
+              id: item.id,
+              content: item.content,
+              sessionId: item.sessionId,
+              createdAt: item.createdAt,
+            })),
+          );
         }
         case "create_conclusions": {
           const peer = await honcho.peer(String(args.peer_id));
           const scope = peer.conclusionsOf(String(args.target_peer_id));
           const conclusions = Array.isArray(args.conclusions) ? args.conclusions.map(String) : [];
-          const created = await scope.create(conclusions.map((content) => ({
-            content,
-            ...(args.session_id ? { sessionId: String(args.session_id) } : {}),
-          })));
-          return json({ created: created.length, conclusions: created.map((item) => ({ id: item.id, content: item.content })) });
+          const created = await scope.create(
+            conclusions.map((content) => ({
+              content,
+              ...(args.session_id ? { sessionId: String(args.session_id) } : {}),
+            })),
+          );
+          return json({
+            created: created.length,
+            conclusions: created.map((item) => ({ id: item.id, content: item.content })),
+          });
         }
         case "delete_conclusion": {
           const peer = await honcho.peer(String(args.peer_id));
@@ -252,7 +332,8 @@ export async function runMcpServer(cwd: string = process.cwd()): Promise<void> {
           return { content: [{ type: "text", text: `Unknown tool: ${params.name}` }], isError: true };
       }
     } catch (error) {
-      return failure(error);
+      const code = error instanceof HonchoError && error.status ? " (HTTP " + error.status + ")" : "";
+      return failure("Honcho request failed" + code + ". Check get_config and the server connection.");
     }
   });
 

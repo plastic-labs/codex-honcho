@@ -65,3 +65,24 @@ test("clear on a file without our block is a harmless passthrough", () => {
   expect(hasMcpServer(clearMcpServer(base))).toBe(false);
   expect(clearMcpServer(base)).toContain("model");
 });
+
+test("Codex may strip the markers and reformat args without changing the server", () => {
+  const before = '[features]\nhooks = true\n\n';
+  const after = '[mcp_servers.other]\ncommand = "other"\n';
+  const existing = before + '[mcp_servers.honcho]\ncommand = "node"\nargs = ["/opt/codex-honcho.mjs", "mcp"]\n\n' + after;
+  expect(hasMcpServer(existing)).toBe(true);
+  expect(setMcpServer(existing, invoke)).toBe(existing);
+  expect(clearMcpServer(existing)).toBe(before + after);
+  const moved = setMcpServer(existing, { command: "bun", args: ["run", "/repo/bin/codex-honcho.ts", "mcp"] });
+  expect(moved.match(/\[mcp_servers\.honcho\]/g)).toHaveLength(1);
+  expect(moved).toContain(after);
+  expect(moved).not.toContain("/opt/codex-honcho.mjs");
+  expect(hasMcpServer(moved.split("\n").filter(line => !line.startsWith("#")).join("\n"))).toBe(true);
+});
+
+test("a manually configured server is neither overwritten nor duplicated", () => {
+  const manual = '[mcp_servers.honcho]\ncommand = "node"\nargs = ["custom.mjs", "mcp"]\n';
+  expect(hasMcpServer(manual)).toBe(false);
+  expect(clearMcpServer(manual)).toBe(manual);
+  expect(() => setMcpServer(manual, invoke)).toThrow("mcp_servers.honcho");
+});

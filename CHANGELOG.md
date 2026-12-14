@@ -4,7 +4,13 @@
 
 - Add read-only repo-local `.honcho/config.json` overlays with nearest-ancestor discovery, global-field inheritance, project-root session anchoring, optional pinned session names, and optional nested git-repository splitting.
 - Run the Honcho MCP as a credential-free local stdio server so hooks and active-recall tools use the same repo-local endpoint, workspace, and identity.
-- Namespace local queue, cursor, and context keys by workspace to prevent messages captured before an override from crossing memory scopes.
+- Isolate queued messages and context by destination. Track each live transcript once across route changes and skip turns from disabled intervals.
+- Keep keys and dashboard links with their server. Reload configuration on every tool call and pause on invalid project files.
+- Add safe config inspection and edits, plus self-hosted dashboard links in status, session recall and get_config.
+- Attach missing repository and machine scopes on first use. Use the complete Codex thread ID for chat-instance sessions.
+- Preview and import recent or archived rollouts using each project's routing, opt-outs and resumable outbox.
+- Stage a standalone Node bundle for checkout installs, register MCP without copying credentials, and retry on SessionEnd.
+- Reuse the installed MCP server when Codex removes the installer comments from config.toml.
 - Add the Hermes-compatible `per-repo` session strategy: all directories in a Git repository share the Git root's session name, with a per-directory fallback outside Git.
 
 ## 0.1.1

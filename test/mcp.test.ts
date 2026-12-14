@@ -11,7 +11,11 @@ test("local MCP exposes the existing core Honcho memory interface", () => {
     "query_conclusions",
     "create_conclusions",
     "delete_conclusion",
+    "get_config",
+    "set_config",
   ]);
   expect(HONCHO_TOOLS.find((tool) => tool.name === "create_conclusions")?.annotations.readOnlyHint).toBe(false);
-  expect(HONCHO_TOOLS.find((tool) => tool.name === "delete_conclusion")?.annotations.destructiveHint).toBe(true);
+  expect(HONCHO_TOOLS.find((tool) => tool.name === "delete_conclusion")?.annotations).toMatchObject({
+    destructiveHint: true,
+  });
 });

@@ -1,4 +1,4 @@
-import { loadConfig, sessionName, memoryKey } from "../config.ts";
+import { loadConfig, memoryKey } from "../config.ts";
 import { renderContext } from "../memory.ts";
 import { readContext, lastInjected, markInjected } from "../cache.ts";
 

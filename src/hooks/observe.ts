@@ -42,7 +42,11 @@ export function summarizeTool(name: string, input: Record<string, unknown>): str
     const cmd = shellCommand(input).trim();
     if (!cmd) return "";
     if (TRIVIAL_SHELL.some((t) => cmd === t || cmd.startsWith(t + " "))) return "";
-    return `ran: ${cmd.slice(0, 120)}`;
+    // Shell arguments can hold API keys or the entire contents of a file.
+    // Only include recognizable build/test actions or the executable name.
+    const action = cmd.match(/^(?:bun|npm|pnpm|yarn) (?:run )?(?:test|build|lint|typecheck)(?=\s|$)/)?.[0];
+    const program = cmd.match(/^[a-zA-Z][\w.-]{0,39}(?=\s|$)/)?.[0];
+    return action || program ? `ran: ${action ?? program}` : "";
   }
 
   if (name === "apply_patch") {

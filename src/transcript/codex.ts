@@ -55,7 +55,7 @@ function collectText(content: string | ContentBlock[] | undefined): string {
   if (typeof content === "string") return content.trim();
   if (!Array.isArray(content)) return "";
   return content
-    .filter((b) => b.type && TEXT_BLOCK_TYPES.has(b.type) && typeof b.text === "string")
+    .filter((b) => b?.type && TEXT_BLOCK_TYPES.has(b.type) && typeof b.text === "string")
     .map((b) => b.text as string)
     .join("\n")
     .trim();
@@ -72,7 +72,8 @@ function* events(path: string): Generator<RolloutEvent> {
     const trimmed = line.trim();
     if (!trimmed) continue;
     try {
-      yield JSON.parse(trimmed) as RolloutEvent;
+      const item = JSON.parse(trimmed);
+      if (item && typeof item === "object") yield item as RolloutEvent;
     } catch {
       // Skip malformed lines rather than failing the whole read.
     }
@@ -80,9 +81,18 @@ function* events(path: string): Generator<RolloutEvent> {
 }
 
 // Read the full conversation, in order, dropping tool/reasoning/system noise.
-export function readRollout(path: string): Turn[] {
+export function parseRollout(path: string) {
+  let id: string | undefined;
+  let cwd: string | undefined;
   const turns: Turn[] = [];
   for (const event of events(path)) {
+    if (event.type === "session_meta" && !id) {
+      const meta = event.payload;
+      if (typeof meta?.id === "string" && typeof meta.cwd === "string") {
+        id = meta.id;
+        cwd = meta.cwd;
+      }
+    }
     if (event.type !== "response_item") continue;
     const payload = event.payload;
     if (!payload || payload.type !== "message") continue;
@@ -94,7 +104,11 @@ export function readRollout(path: string): Turn[] {
 
     turns.push({ role: payload.role, text, at: event.timestamp });
   }
-  return turns;
+  return { id, cwd, turns };
+}
+
+export function readRollout(path: string): Turn[] {
+  return parseRollout(path).turns;
 }
 
 // The session_meta header line carries the working directory Codex launched in.

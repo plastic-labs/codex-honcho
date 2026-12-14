@@ -16,8 +16,7 @@ export interface McpCommand {
   args: string[];
 }
 
-// TOML basic strings use the same escaping as JSON for our inputs (keys, names,
-// hch- tokens), so JSON.stringify yields a valid quoted TOML value.
+// The generated command and argument strings use JSON-compatible escaping.
 function tomlString(value: string): string {
   return JSON.stringify(value);
 }
@@ -76,25 +75,65 @@ function stripBlock(content: string): string {
   return parts.length ? `${parts.join("\n\n")}\n` : "";
 }
 
+// Codex can serialize config.toml without comments. Recognize only the two
+// launch commands we generate, leaving custom servers and options alone.
+const SERVER_HEADER = /^\s*\[\s*mcp_servers\.honcho\s*\]\s*(?:#.*)?$/;
+
+function unfencedServer(content: string) {
+  const lines = content.split("\n");
+  const start = lines.findIndex(line => SERVER_HEADER.test(line));
+  if (start < 0) return;
+  let end = start + 1;
+  while (end < lines.length && !lines[end].trimStart().startsWith("[")) end++;
+  const fields = lines.slice(start + 1, end).map(line => line.trim()).filter(Boolean);
+  if (fields.length !== 2) return;
+  const command = fields.find(line => /^command\s*=/.test(line))?.match(/=\s*"(node|bun)"$/)?.[1];
+  const raw = fields.find(line => /^args\s*=/.test(line))?.replace(/^args\s*=\s*/, "");
+  if (!command || !raw) return;
+  let args: unknown;
+  try {
+    args = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (!Array.isArray(args) || !args.every(arg => typeof arg === "string") || args.at(-1) !== "mcp") return;
+  if (command === "node") {
+    if (args.length !== 2 || !/(^|[\\/])codex-honcho\.mjs$/.test(args[0])) return;
+  } else if (args.length !== 3 || args[0] !== "run" || !/(^|[\\/])codex-honcho\.ts$/.test(args[1])) {
+    return;
+  }
+  return { command, args, remaining: [...lines.slice(0, start), ...lines.slice(end)].join("\n") };
+}
+
 // Replace any existing block with a fresh one; idempotent.
 export function setMcpServer(content: string, invoke: McpCommand): string {
-  const base = stripBlock(content).trimEnd();
+  const stripped = stripBlock(content);
+  const existing = unfencedServer(stripped);
+  if (existing?.command === invoke.command && JSON.stringify(existing.args) === JSON.stringify(invoke.args)) {
+    return stripped;
+  }
+  const base = (existing?.remaining ?? stripped).trimEnd();
+  if (base.split("\n").some(line => SERVER_HEADER.test(line))) {
+    throw new Error("Existing [mcp_servers.honcho] has custom settings. Resolve the conflict in config.toml first.");
+  }
   const block = buildBlock(invoke);
   return base ? `${base}\n\n${block}\n` : `${block}\n`;
 }
 
 export function clearMcpServer(content: string): string {
-  return stripBlock(content).trimEnd() + "\n";
+  const stripped = stripBlock(content);
+  return (unfencedServer(stripped)?.remaining ?? stripped).trimEnd() + "\n";
 }
 
 export function hasMcpServer(content: string): boolean {
-  return content.includes(BLOCK_START);
+  return content.includes(BLOCK_START) || !!unfencedServer(content);
 }
 
 export function installMcpServer(invoke: McpCommand, configPath: string = DEFAULT_CONFIG_PATH): void {
   mkdirSync(dirname(configPath), { recursive: true });
   const existing = existsSync(configPath) ? readFileSync(configPath, "utf-8") : "";
-  writeFileSync(configPath, setMcpServer(existing, invoke));
+  const updated = setMcpServer(existing, invoke);
+  if (updated !== existing) writeFileSync(configPath, updated);
 }
 
 export function removeMcpServer(configPath: string = DEFAULT_CONFIG_PATH): boolean {
