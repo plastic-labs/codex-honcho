@@ -113,9 +113,10 @@ async function main() {
       console.log(`Installed Codex hooks → ${DEFAULT_HOOKS_PATH}`);
       console.log(`Enabled [features].hooks → ${DEFAULT_CONFIG_PATH}`);
       console.log(`Installed memory skill → ${installSkill()}`);
-      const { local, notice } = resolveProject(cwd);
+      const { local, notice, warnings } = resolveProject(cwd);
       if (local) console.log(`Project settings in ${local.path} override global defaults.`);
       if (notice) console.log(notice);
+      for (const warning of warnings ?? []) console.log(warning);
       break;
     }
     case "remove":
@@ -140,6 +141,7 @@ async function main() {
       const info = status(cwd);
       if (info.localConfig) console.log(`repo-local config: ${info.localConfig}`);
       if (info.notice) console.log(info.notice);
+      for (const warning of info.warnings) console.log(warning);
       if (info.current) {
         const c = info.current;
         console.log(

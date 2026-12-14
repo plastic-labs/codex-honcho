@@ -86,3 +86,25 @@ test("a manually configured server is neither overwritten nor duplicated", () =>
   expect(clearMcpServer(manual)).toBe(manual);
   expect(() => setMcpServer(manual, invoke)).toThrow("mcp_servers.honcho");
 });
+
+test("a hosted entry from 0.1.x or honcho-cli is replaced, and removed on uninstall", () => {
+  const before = '[features]\nhooks = true\n\n';
+  const after = '[mcp_servers.other]\ncommand = "other"\n';
+  const legacy = before +
+    '[mcp_servers.honcho]\nurl = "https://mcp.honcho.dev"\n\n[mcp_servers.honcho.http_headers]\nAuthorization = "Bearer hch-old"\n\n' + after;
+  const cli = before +
+    '[mcp_servers.honcho]\ncommand = "npx"\nargs = ["-y", "mcp-remote", "https://mcp.honcho.dev", "--header", "Authorization:Bearer hch-cli", "--header", "X-Honcho-Plugin:codex"]\n\n' + after;
+  for (const existing of [legacy, cli]) {
+    expect(hasMcpServer(existing)).toBe(true);
+    const out = setMcpServer(existing, invoke);
+    expect(out.match(/\[mcp_servers\.honcho\]/g)).toHaveLength(1);
+    expect(out).toContain('command = "node"');
+    expect(out).not.toContain("hch-");
+    expect(out).not.toContain("mcp.honcho.dev");
+    expect(out).toContain(after);
+    const cleared = clearMcpServer(existing);
+    expect(cleared).not.toContain("mcp_servers.honcho");
+    expect(cleared).not.toContain("hch-");
+    expect(cleared).toContain(after);
+  }
+});

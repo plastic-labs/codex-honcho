@@ -83,7 +83,7 @@ Older files can keep root-level defaults, `globalOverride`, `endpoint.baseUrl` a
 
 ### Repo-local configuration
 
-Put a `.honcho/config.json` at the root of a project. The nearest file wins, including in nested directories. Either flat fields or a `hosts.codex` block work. For a project that only needs its own workspace, use this file.
+Put a `.honcho/config.json` at the root of a project and add `.honcho/` to the repository's `.gitignore`. A committed file would apply to everyone who clones the repository, and it can name a server and hold that server's key. The nearest file wins, including in nested directories. The search stops below your home directory and skips a file owned by another user. Either flat fields or a `hosts.codex` block work. For a project that only needs its own workspace, use this file.
 
 ```json
 { "workspace": "payments" }
@@ -93,8 +93,8 @@ Settings resolve from environment variables, then the nearest project file, then
 
 - **Credentials** stay with their server. On the global server, `HONCHO_API_KEY` wins, followed by a matching project key and the global credential. A different project server requires its own `apiKey`, except when a Codex cloud grant applies to a cloud project. If the environment selects a different server from the project's, its explicit server key is ignored.
 - **Dashboard links** use the cloud app for cloud sessions. Self-hosted servers only link when `dashboardUrl` is set. Use an HTTP(S) URL with optional `{workspace}` and `{session}` placeholders. Values are URL-encoded. A project may set a dashboard only for its own distinct server.
-- **Privacy** controls apply to the whole project. Set `enabled` to false to disable memory access, or `saveMessages` to false to keep automatic capture and imports off while allowing recall. Disabled intervals only advance the local transcript position so later turns cannot replay them. Invalid JSON or an invalid API origin pauses memory in that project.
-- **Trust** matters. A project supplying its own server and key can receive your chat messages. Review project settings before working in an unfamiliar checkout. Keep credential-bearing files untracked and user-readable only. The plugin never edits project files.
+- **Privacy** controls apply to the whole project. Set `enabled` to false to disable memory access, or `saveMessages` to false to keep automatic capture and imports off while allowing recall. A project file can only turn these off: when the global config turns one off, a project cannot turn it back on. Disabled intervals only advance the local transcript position so later turns cannot replay them. Invalid JSON or an invalid API origin pauses memory in that project.
+- **Trust** matters. A project supplying its own server and key can receive your chat messages. Session start and `codex-honcho status` name the server whenever a project file sends memory somewhere other than your global server, and warn when git tracks the file. Review project settings before working in an unfamiliar checkout. Keep credential-bearing files user-readable only. The plugin never edits project files.
 
 ### Session strategies
 
@@ -113,7 +113,7 @@ On first use, a chat joins only the repository and machine scopes missing from i
 
 | Command | Effect |
 | --- | --- |
-| `codex-honcho install` | Register the local server, hooks and skill |
+| `codex-honcho install` | Register the local server, hooks and skill. Replaces a hosted `mcp.honcho.dev` entry from an earlier install or `honcho-cli install` |
 | `codex-honcho install --no-mcp` | Register the hooks and skill only, leaving `config.toml`'s MCP servers alone |
 | `codex-honcho status` | Show installation details, routing, scopes, and a dashboard link when available |
 | `codex-honcho config` | Print effective settings and overrides as JSON without credentials |

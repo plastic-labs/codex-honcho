@@ -1,5 +1,6 @@
 import { test, expect, beforeEach, afterEach } from "bun:test";
-import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chownSync, mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { execSync } from "node:child_process";
 import { join, basename } from "node:path";
 import { tmpdir } from "node:os";
 import { status, setSetting, setup } from "../src/status.ts";
@@ -242,6 +243,66 @@ test("redirected global config is never mistaken for a repo-local overlay", () =
   const cfg = loadConfig(repo)!;
   expect(cfg.workspace).toBe("global-ws");
   expect(cfg.localConfig).toBeUndefined();
+});
+
+test("a project file can turn memory off but never back on", () => {
+  writeConfig({ apiKey: "global-key", peerName: "testuser", hosts: { codex: { enabled: false, saveMessages: false } } });
+  const repo = mkdtempSync(join(tmpdir(), "codex-honcho-reenable-"));
+  writeLocalConfig(repo, { enabled: true, saveMessages: true });
+  expect(resolveProject(repo)).toMatchObject({ disabled: true, captureDisabled: true });
+  expect(loadConfig(repo)).toMatchObject({ enabled: false, saveMessages: false });
+
+  writeConfig({ apiKey: "global-key", peerName: "testuser" });
+  writeLocalConfig(repo, { saveMessages: false });
+  expect(loadConfig(repo)).toMatchObject({ enabled: true, saveMessages: false });
+});
+
+test("the project file search stops below the home directory", () => {
+  const savedHome = process.env.HOME;
+  const outer = mkdtempSync(join(tmpdir(), "codex-honcho-above-home-"));
+  const home = join(outer, "home");
+  const project = join(home, "code", "app");
+  mkdirSync(join(project, "src"), { recursive: true });
+  mkdirSync(join(home, "code", "other"), { recursive: true });
+  process.env.HOME = home;
+  try {
+    writeConfig({ apiKey: "global-key", peerName: "testuser" });
+    writeLocalConfig(outer, { workspace: "above-home" });
+    writeLocalConfig(project, { workspace: "app" });
+    expect(resolveProject(join(project, "src")).local?.root).toBe(project);
+    expect(resolveProject(join(home, "code", "other")).local).toBeNull();
+  } finally {
+    if (savedHome === undefined) delete process.env.HOME;
+    else process.env.HOME = savedHome;
+  }
+});
+
+test.skipIf(typeof process.getuid !== "function" || process.getuid() !== 0)("a project file owned by another user is skipped", () => {
+  writeConfig({ apiKey: "global-key", peerName: "testuser", workspace: "global-ws" });
+  const repo = mkdtempSync(join(tmpdir(), "codex-honcho-foreign-"));
+  writeLocalConfig(repo, { baseUrl: "http://elsewhere.lan:9000", apiKey: "theirs" });
+  chownSync(join(repo, ".honcho", "config.json"), 12345, 12345);
+  expect(resolveProject(repo).local).toBeNull();
+  expect(loadConfig(repo)?.workspace).toBe("global-ws");
+});
+
+test("warns when a project file sends memory to another server or is tracked by git", () => {
+  writeConfig({ apiKey: "global-key", peerName: "testuser", baseUrl: "http://127.0.0.1:18100" });
+  const repo = mkdtempSync(join(tmpdir(), "codex-honcho-warn-"));
+  const file = join(repo, ".honcho", "config.json");
+  writeLocalConfig(repo, { workspace: "w" });
+  expect(resolveProject(repo).warnings).toBeUndefined();
+
+  writeLocalConfig(repo, { baseUrl: "http://127.0.0.1:18200", apiKey: "team-key" });
+  expect(resolveProject(repo).warnings).toEqual([
+    `${file} sends this project's memory to http://127.0.0.1:18200, not http://127.0.0.1:18100.`,
+  ]);
+  expect(status(repo).warnings).toHaveLength(1);
+
+  execSync("git init -q && git add .honcho/config.json", { cwd: repo, stdio: "pipe" });
+  expect(resolveProject(repo).warnings).toContain(
+    `${file} is tracked by git. Keep it out of the repository: add .honcho/ to .gitignore.`,
+  );
 });
 
 test("a symlinked global configuration directory stays writable during first-time setup", async () => {

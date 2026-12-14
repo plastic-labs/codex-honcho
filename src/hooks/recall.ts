@@ -23,7 +23,7 @@ const TOOL_HINT =
 // know, plus a nudge to use the MCP tools for anything deeper.
 export async function recall(input: RecallInput): Promise<string> {
   const cwd = input.cwd || process.cwd();
-  const { config, local, notice, disabled } = resolveProject(cwd);
+  const { config, local, notice, disabled, warnings } = resolveProject(cwd);
   if (!config) return local && notice && !disabled ? notice : "";
   if (!config.enabled) return "";
 
@@ -47,5 +47,5 @@ export async function recall(input: RecallInput): Promise<string> {
   if (block) markInjected(key, block);
 
   const url = honchoSessionUrl(config, name);
-  return [block, TOOL_HINT, url && `View this session in Honcho: ${url}`].filter(Boolean).join("\n");
+  return [...(warnings ?? []), block, TOOL_HINT, url && `View this session in Honcho: ${url}`].filter(Boolean).join("\n");
 }

@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
-import { join, dirname, resolve } from "node:path";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { basename, join, dirname, resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import {
   DEFAULT_BASE_URL,
   pickCredential,
@@ -56,15 +57,42 @@ function sameLocation(a: string, b: string): boolean {
   }
 }
 
+// The nearest project file at or above cwd. The search stops below the home
+// directory, so neither the global config's directory nor anything above home
+// is a match, and a file owned by another user is skipped, as git skips a
+// repository another user owns: a shared folder such as /tmp cannot route
+// someone else's memory.
 export function findLocalConfig(cwd: string): LocalConfigInfo | null {
-  const home = resolve(homedir());
+  const home = resolve(process.env.HOME || homedir());
   const globalPath = resolve(configPath());
   for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+    if (sameLocation(dir, home)) return null;
     const path = join(dir, ".honcho", "config.json");
-    if (existsSync(path) && !sameLocation(dir, home) && !sameLocation(path, globalPath)) {
+    if (existsSync(path) && !sameLocation(path, globalPath) && ownedByUser(path)) {
       return { path, root: dir };
     }
     if (dirname(dir) === dir) return null;
+  }
+}
+
+function ownedByUser(path: string): boolean {
+  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  return uid === undefined || statSync(path).uid === uid;
+}
+
+// A project file can name a server and hold its key, so it belongs in
+// .gitignore, never in the repository.
+export function isTrackedByGit(path: string): boolean {
+  try {
+    execFileSync("git", ["ls-files", "--error-unmatch", "--", join(basename(dirname(path)), basename(path))], {
+      cwd: dirname(dirname(path)),
+      stdio: "ignore",
+      timeout: 3000,
+    });
+    return true;
+  } catch {
+    // Not in a repository, not tracked, or no git.
+    return false;
   }
 }
 
@@ -81,6 +109,9 @@ export interface Project {
   local: LocalConfigInfo | null;
   overrides: string[];
   notice?: string;
+  // What the project file does that the user should see: it sends memory to
+  // another server than the global one, or git tracks it.
+  warnings?: string[];
   disabled?: boolean;
   captureDisabled?: boolean;
   invalid?: boolean;
@@ -99,6 +130,9 @@ export function resolveProject(cwd = process.cwd()): Project {
     const repo = local ? settings(readFile(local.path), true) : {};
     state.overrides = Object.keys(repo);
     const values = { ...global, ...repo };
+    // A project file can turn memory off, never back on.
+    if (global.enabled === false) values.enabled = false;
+    if (global.saveMessages === false) values.saveMessages = false;
     state.disabled = values.enabled === false;
     state.captureDisabled = state.disabled || values.saveMessages === false;
     const baseUrl = env.HONCHO_BASE_URL ? globalUrl : (repo.baseUrl ?? globalUrl);
@@ -140,7 +174,11 @@ export function resolveProject(cwd = process.cwd()): Project {
       ),
       localConfig: local ?? undefined,
     };
-    return { ...state, config };
+    const warnings: string[] = [];
+    if (local && !same) warnings.push(`${local.path} sends this project's memory to ${baseUrl}, not ${globalUrl}.`);
+    if (local && isTrackedByGit(local.path))
+      warnings.push(`${local.path} is tracked by git. Keep it out of the repository: add .honcho/ to .gitignore.`);
+    return { ...state, config, ...(warnings.length ? { warnings } : {}) };
   } catch {
     return { ...state, invalid: true, notice: `Check the JSON and Honcho API origin in ${path}. Memory is paused.` };
   }

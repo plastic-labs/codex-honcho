@@ -76,13 +76,37 @@ function stripBlock(content: string): string {
 }
 
 // Codex can serialize config.toml without comments. Recognize only the two
-// launch commands we generate, leaving custom servers and options alone.
+// launch commands we generate, and Honcho's hosted server, leaving custom
+// servers and options alone.
 const SERVER_HEADER = /^\s*\[\s*mcp_servers\.honcho\s*\]\s*(?:#.*)?$/;
+
+// Honcho's hosted server as codex-honcho 0.1.x (`url` plus a bearer header) or
+// `honcho-cli install` (an mcp-remote bridge with the key in its args)
+// registered it. Both hold an API key in config.toml; the local server replaces them.
+const HOSTED = /mcp\.honcho\.dev/;
+
+// Split config.toml lines into the [mcp_servers.honcho] table with its
+// subtables, wherever they are, and everything else.
+function splitHonchoTables(lines: string[]) {
+  const honcho: string[] = [];
+  const rest: string[] = [];
+  let inHoncho = false;
+  for (const line of lines) {
+    const header = line.trim().match(/^\[+\s*([^\]]+?)\s*\]+\s*(#.*)?$/);
+    if (header) inHoncho = header[1] === "mcp_servers.honcho" || header[1].startsWith("mcp_servers.honcho.");
+    (inHoncho ? honcho : rest).push(line);
+  }
+  return { honcho, rest };
+}
 
 function unfencedServer(content: string) {
   const lines = content.split("\n");
   const start = lines.findIndex(line => SERVER_HEADER.test(line));
   if (start < 0) return;
+  const { honcho, rest } = splitHonchoTables(lines);
+  if (honcho.some(line => !line.trimStart().startsWith("#") && HOSTED.test(line))) {
+    return { command: undefined, args: [] as string[], remaining: rest.join("\n") };
+  }
   let end = start + 1;
   while (end < lines.length && !lines[end].trimStart().startsWith("[")) end++;
   const fields = lines.slice(start + 1, end).map(line => line.trim()).filter(Boolean);

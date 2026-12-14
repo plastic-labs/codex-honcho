@@ -12,8 +12,8 @@ import { apiOrigin, ENV_FIELDS, STRATEGIES } from "./settings.ts";
 import { pendingCount } from "./queue.ts";
 
 export function status(cwd: string, id = process.env.CODEX_THREAD_ID, project = resolveProject(cwd)) {
-  const { config, local, overrides, notice } = project;
-  const paths = { configPath: configPath(), localConfig: local?.path ?? null, overrides };
+  const { config, local, overrides, notice, warnings } = project;
+  const paths = { configPath: configPath(), localConfig: local?.path ?? null, overrides, warnings: warnings ?? [] };
   if (!config) return { ...paths, current: null, notice };
   const unknown =
     config.sessionStrategy === "chat-instance" && !id && !config.sessionName && (local || !config.sessions?.[cwd]);
