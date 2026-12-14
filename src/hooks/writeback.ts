@@ -1,6 +1,6 @@
 import { resolveProject, memoryKey, type Config } from "../config.ts";
-import { readRollout, type Turn } from "../transcript/codex.ts";
-import { withTranscriptLock, hasCursor, readCursor, writeCursor, selectNewTurns } from "../cursor.ts";
+import { migrateLegacyCursor, readRollout, type Turn } from "../transcript/codex.ts";
+import { withTranscriptLock, hasCursor, readCursorState, writeCursor, selectNewTurns } from "../cursor.ts";
 import { enqueue } from "../queue.ts";
 import { legacyKey } from "../session.ts";
 import { drain } from "./flush.ts";
@@ -11,14 +11,23 @@ interface WritebackInput {
   transcript_path?: string;
 }
 
+// A cursor written before per-block filtering counts turns under the old
+// filter. It marks a position in its rollout, so it is converted against that
+// rollout; without the rollout it cannot be, and null says so.
+function cursorPosition(name: string, rolloutPath?: string): number | null {
+  const state = readCursorState(name);
+  if (!state.legacy || state.count === 0) return state.count;
+  return rolloutPath ? migrateLegacyCursor(rolloutPath, state.count) : null;
+}
+
 // Pure-local: pull the rollout turns not yet captured into the queue and
 // advance the rollout cursor. No network — returns how many were enqueued.
 export function capture(key: string, rolloutPath: string, cursor = key): number {
-  return captureTurns(key, readRollout(rolloutPath), cursor);
+  return captureTurns(key, readRollout(rolloutPath), cursor, rolloutPath);
 }
 
-export function captureTurns(key: string, turns: Turn[], cursor: string): number {
-  const { fresh, nextCursor } = selectNewTurns(turns, readCursor(cursor));
+export function captureTurns(key: string, turns: Turn[], cursor: string, rolloutPath?: string): number {
+  const { fresh, nextCursor } = selectNewTurns(turns, cursorPosition(cursor, rolloutPath) ?? readCursorState(cursor).count);
   if (fresh.length === 0) return 0;
   enqueue(
     key,
@@ -30,10 +39,13 @@ export function captureTurns(key: string, turns: Turn[], cursor: string): number
 
 // The cursor describes a source transcript, not a destination. Replaying the
 // entire chat when a route changes would leak the old project's messages.
-export function markLive(config: Config, id: string, key: string): string {
+// An older cursor counted under the previous transcript filter is converted
+// against the rollout; until a hook supplies the rollout, the live cursor waits.
+export function markLive(config: Config, id: string, key: string, rolloutPath?: string): string {
   const cursor = "live-" + id;
   if (!hasCursor(cursor)) {
-    writeCursor(cursor, Math.max(readCursor(id), readCursor(legacyKey(config, id)), readCursor(key)));
+    const positions = [id, legacyKey(config, id), key].map((name) => cursorPosition(name, rolloutPath));
+    if (positions.every((p) => p !== null)) writeCursor(cursor, Math.max(...(positions as number[])));
   }
   return cursor;
 }
@@ -55,7 +67,7 @@ export async function writeback(input: WritebackInput): Promise<string> {
   }
   const key = memoryKey(config, cwd, id);
   if (path) {
-    if (id) await withTranscriptLock(id, () => capture(key, path, markLive(config, id, key)));
+    if (id) await withTranscriptLock(id, () => capture(key, path, markLive(config, id, key, path)));
     else capture(key, path);
   }
   await drain(config, cwd, id);

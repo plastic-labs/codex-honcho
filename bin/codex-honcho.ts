@@ -102,8 +102,13 @@ async function main() {
       // Stage the bundle to a stable home BEFORE installing the skill, while
       // process.argv[1] still points at the original (npx) dist with its assets.
       const entry = stableEntry();
-      installMcpServer(mcpInvoke(entry));
-      console.log(`Registered Honcho MCP server → ${DEFAULT_CONFIG_PATH}`);
+      // --no-mcp leaves config.toml alone: no server is registered or removed.
+      if (process.argv.slice(3).includes("--no-mcp")) {
+        console.log("Skipped MCP registration — --no-mcp was given.");
+      } else {
+        installMcpServer(mcpInvoke(entry));
+        console.log(`Registered Honcho MCP server → ${DEFAULT_CONFIG_PATH}`);
+      }
       installCodexHooks({ invoke: hookInvoke(entry) });
       console.log(`Installed Codex hooks → ${DEFAULT_HOOKS_PATH}`);
       console.log(`Enabled [features].hooks → ${DEFAULT_CONFIG_PATH}`);
@@ -171,7 +176,7 @@ async function main() {
       if (isVerb(command)) await runHook(command);
       else
         console.log(
-          "codex-honcho install | status | config | set FIELD VALUE [--yes] | setup (key via stdin) | import [--days N] [--workspace NAME] [--yes] | remove",
+          "codex-honcho install [--no-mcp] | status | config | set FIELD VALUE [--yes] | setup (key via stdin) | import [--days N] [--workspace NAME] [--yes] | remove",
         );
   }
 }

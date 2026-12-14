@@ -71,7 +71,7 @@ export async function importRollouts(args: string[], log = console.log) {
       if (upload) {
         const captured = await withTranscriptLock(id, () => {
           if (hasCursor("live-" + id)) return false;
-          captureTurns(key, turns, key);
+          captureTurns(key, turns, key, path);
           return true;
         });
         if (!captured) {

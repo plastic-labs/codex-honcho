@@ -7,6 +7,7 @@ import { readContext, writeContext, isStale, markInjected } from "../cache.ts";
 interface RecallInput {
   cwd?: string;
   session_id?: string;
+  transcript_path?: string;
 }
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
@@ -30,7 +31,7 @@ export async function recall(input: RecallInput): Promise<string> {
   const key = memoryKey(config, cwd, input.session_id);
 
   const id = input.session_id;
-  if (id && config.saveMessages) await withTranscriptLock(id, () => markLive(config, id, key));
+  if (id && config.saveMessages) await withTranscriptLock(id, () => markLive(config, id, key, input.transcript_path));
   const userPeer = config.saveMessages
     ? (await getSession(config, name, cwd, key)).userPeer
     : await (await clientFor(config)).peer(config.peerName);

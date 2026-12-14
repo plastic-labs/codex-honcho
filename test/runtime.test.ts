@@ -219,7 +219,9 @@ test("install registers a local server even without a credential and never rewri
 });
 
 test("upgrades respect the legacy cursor including AGENTS.md entries and omit new instructions", async () => {
-  const messages = ["# AGENTS.md instructions for example", "previous", "new", "# AGENTS.md instructions for other"];
+  // Codex's AGENTS.md block: older builds saved it as a user turn, so the legacy cursor of 2 covers it and "previous".
+  const block = (where: string) => `# AGENTS.md instructions for ${where}\n\n<INSTRUCTIONS>\nrules\n</INSTRUCTIONS>`;
+  const messages = [block("example"), "previous", "new", block("other")];
   jsonFile(join(global, "codex/cursors/legacy.json"), { count: 2 });
   const input = { cwd: repo, session_id: "legacy", transcript_path: rollout(repo, "legacy", messages) };
   await cli(["writeback"], input);

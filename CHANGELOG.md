@@ -12,6 +12,7 @@
 - Stage a standalone Node bundle for checkout installs, register MCP without copying credentials, and retry on SessionEnd.
 - Reuse the installed MCP server when Codex removes the installer comments from config.toml.
 - Add the Hermes-compatible `per-repo` session strategy: all directories in a Git repository share the Git root's session name, with a per-directory fallback outside Git.
+- `install --no-mcp` skips MCP registration. It does not remove an existing entry.
 
 ## 0.1.1
 

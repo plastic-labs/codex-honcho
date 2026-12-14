@@ -114,6 +114,7 @@ On first use, a chat joins only the repository and machine scopes missing from i
 | Command | Effect |
 | --- | --- |
 | `codex-honcho install` | Register the local server, hooks and skill |
+| `codex-honcho install --no-mcp` | Register the hooks and skill only, leaving `config.toml`'s MCP servers alone |
 | `codex-honcho status` | Show installation details, routing, scopes, and a dashboard link when available |
 | `codex-honcho config` | Print effective settings and overrides as JSON without credentials |
 | `codex-honcho setup` | Read a global Codex API key from stdin |
