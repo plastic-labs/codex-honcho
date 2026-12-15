@@ -1,12 +1,14 @@
 import { join } from "node:path";
 import { mkdirSync, writeFileSync, unlinkSync, readFileSync } from "node:fs";
-import { loadConfig, sessionName, memoryKey } from "../config.ts";
+import { codexVersion, loadConfig, sessionName, memoryKey, type Config } from "../config.ts";
 import { getSession } from "../memory.ts";
 import { readQueue, sentCount, setSentCount, queueDir, safe, type QueueEntry } from "../queue.ts";
 
 interface FlushInput {
   cwd?: string;
   session_id?: string;
+  model?: string;
+  transcript_path?: string;
 }
 
 // Honcho's per-message content ceiling is ~25k chars; stay just under it.
@@ -66,10 +68,11 @@ function messagesForEntry(
 ): PeerMessage[] {
   const peer = entry.role === "user" ? userPeer : aiPeer;
   const body = entry.role === "tool" ? `[tool] ${entry.text}` : entry.text;
+  const metadata = { ...(entry.role === "tool" ? { type: "tool" } : {}), ...(entry.metadata ?? {}) };
   return chunkText(body).map((piece) =>
     peer.message(piece, {
       createdAt: entry.at,
-      ...(entry.role === "tool" ? { metadata: { type: "tool" } } : {}),
+      ...(Object.keys(metadata).length ? { metadata } : {}),
     }),
   );
 }
@@ -108,8 +111,8 @@ function releaseLock(key: string): void {
 
 // Background worker: drain pending queue entries to Honcho, in order, and
 // advance the sent marker only on success so failures retry next time.
-export async function flush(input: FlushInput): Promise<string> {
-  const config = loadConfig();
+export async function flush(input: FlushInput, loaded?: Config): Promise<string> {
+  const config = loaded ?? (await loadConfig());
   if (!config || !config.enabled || !config.saveMessages) return "";
 
   const cwd = input.cwd || process.cwd();
@@ -122,7 +125,10 @@ export async function flush(input: FlushInput): Promise<string> {
     const start = sentCount(key);
     if (all.length - start <= 0) return "";
 
-    const { session, userPeer, aiPeer } = await getSession(config, name);
+    const { session, userPeer, aiPeer } = await getSession(config, name, {
+      model: input.model,
+      hostVersion: codexVersion(input.transcript_path),
+    });
     let batch: PeerMessage[] = [];
 
     // Drain pending entries in order, flushing only at entry boundaries so the

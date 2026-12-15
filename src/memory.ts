@@ -1,8 +1,8 @@
 import { Honcho } from "@honcho-ai/sdk";
-import { honchoClientOptions, type Config } from "./config.ts";
+import { honchoClientOptions, type ClientContext, type Config } from "./config.ts";
 
-async function sessionAndPeers(config: Config, name: string) {
-  const honcho = new Honcho(honchoClientOptions(config));
+async function sessionAndPeers(config: Config, name: string, ctx: ClientContext = {}) {
+  const honcho = new Honcho(honchoClientOptions(config, ctx));
   const [session, userPeer, aiPeer] = await Promise.all([
     honcho.session(name),
     honcho.peer(config.peerName),
@@ -14,16 +14,16 @@ async function sessionAndPeers(config: Config, name: string) {
 // Deliberate session creation — run once at SessionStart. addPeers materializes
 // the session server-side and associates both peers (unified observation: the
 // user models themselves). The write path doesn't repeat this.
-export async function createSession(config: Config, name: string) {
-  const handles = await sessionAndPeers(config, name);
+export async function createSession(config: Config, name: string, ctx: ClientContext = {}) {
+  const handles = await sessionAndPeers(config, name, ctx);
   await handles.session.addPeers([handles.userPeer, handles.aiPeer]);
   return handles;
 }
 
 // Write path: get handles without re-adding peers. The session was created at
 // SessionStart; messages from these peers associate with it on addMessages.
-export async function getSession(config: Config, name: string) {
-  return sessionAndPeers(config, name);
+export async function getSession(config: Config, name: string, ctx: ClientContext = {}) {
+  return sessionAndPeers(config, name, ctx);
 }
 
 interface ContextResult {

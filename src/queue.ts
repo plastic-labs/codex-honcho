@@ -1,4 +1,4 @@
-import { homedir } from "node:os";
+import { dataDir } from "./config.ts";
 import { join } from "node:path";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } from "node:fs";
 
@@ -8,13 +8,14 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } fr
 // Unsent entries stay put and retry on the next flush.
 
 export function queueDir(): string {
-  return join(process.env.HONCHO_CONFIG_DIR || join(homedir(), ".honcho"), "codex", "queue");
+  return join(dataDir(), "queue");
 }
 
 export interface QueueEntry {
   role: "user" | "assistant" | "tool";
   text: string;
   at?: string;
+  metadata?: Record<string, unknown>;
 }
 
 // Turn a memory key (which can contain "/", ":", ".", spaces from repo paths,

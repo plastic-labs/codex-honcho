@@ -16,7 +16,8 @@ const BLOCK_START = "# >>> codex-honcho (honcho mcp) >>>";
 const BLOCK_END = "# <<< codex-honcho (honcho mcp) <<<";
 
 export interface McpIdentity {
-  apiKey: string;
+  /** Sent as a static bearer. Omitted for a Codex sign-in: its access token lasts an hour, so Codex signs the server in itself (`codex mcp login honcho`). */
+  apiKey?: string;
   userName: string;
   workspaceId?: string;
   assistantName?: string;
@@ -35,7 +36,7 @@ function buildBlock(id: McpIdentity): string {
   // and it keeps the zero-env-var install (key read from ~/.honcho/config.json).
   // X-Honcho-User-Name is required; workspace/assistant are optional.
   const headers = [
-    `"Authorization" = ${tomlString(`Bearer ${id.apiKey}`)}`,
+    ...(id.apiKey ? [`"Authorization" = ${tomlString(`Bearer ${id.apiKey}`)}`] : []),
     `"X-Honcho-User-Name" = ${tomlString(id.userName)}`,
   ];
   if (id.workspaceId) headers.push(`"X-Honcho-Workspace-ID" = ${tomlString(id.workspaceId)}`);
@@ -123,6 +124,25 @@ export function installMcpServer(id: McpIdentity, configPath: string = DEFAULT_C
   mkdirSync(dirname(configPath), { recursive: true });
   const existing = existsSync(configPath) ? readFileSync(configPath, "utf-8") : "";
   writeFileSync(configPath, setMcpServer(existing, id));
+}
+
+export interface McpRegistration {
+  url: string;
+  /** "key" when a static bearer is registered, "oauth" when Codex signs the server in itself. */
+  auth: "key" | "oauth";
+}
+
+/** What `install` registered in config.toml, or null. */
+export function readMcpServer(configPath: string = DEFAULT_CONFIG_PATH): McpRegistration | null {
+  if (!existsSync(configPath)) return null;
+  const content = readFileSync(configPath, "utf-8");
+  const start = content.indexOf(BLOCK_START);
+  if (start < 0) return null;
+  const end = content.indexOf(BLOCK_END, start);
+  const block = content.slice(start, end < 0 ? undefined : end);
+  const url = block.match(/^url\s*=\s*"([^"]*)"/m)?.[1];
+  if (!url) return null;
+  return { url, auth: /"Authorization"\s*=/.test(block) ? "key" : "oauth" };
 }
 
 export function removeMcpServer(configPath: string = DEFAULT_CONFIG_PATH): boolean {

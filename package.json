@@ -1,6 +1,6 @@
 {
   "name": "@honcho-ai/codex-honcho",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "Persistent memory for OpenAI Codex sessions using Honcho by Plastic Labs",
   "type": "module",
   "keywords": [
@@ -42,6 +42,7 @@
     "access": "public"
   },
   "dependencies": {
+    "@honcho-ai/harness-plugin-core": "^0.2.0",
     "@honcho-ai/sdk": "^2.1.0",
     "@modelcontextprotocol/sdk": "^1.26.0"
   },

@@ -8,8 +8,18 @@
     "skipLibCheck": true,
     "noEmit": true,
     "allowImportingTsExtensions": true,
-    "types": ["bun-types"]
+    "types": [
+      "bun-types"
+    ],
+    "resolveJsonModule": true
   },
-  "include": ["src/**/*", "test/**/*", "bin/**/*"],
-  "exclude": ["node_modules", "dist"]
+  "include": [
+    "src/**/*",
+    "test/**/*",
+    "bin/**/*"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist"
+  ]
 }

@@ -1,4 +1,4 @@
-import { homedir } from "node:os";
+import { dataDir } from "./config.ts";
 import { join } from "node:path";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 // round trip. lastInjected dedupes repeat injections.
 
 function cacheDir(): string {
-  return join(process.env.HONCHO_CONFIG_DIR || join(homedir(), ".honcho"), "codex", "context");
+  return join(dataDir(), "context");
 }
 
 export interface CachedContext {

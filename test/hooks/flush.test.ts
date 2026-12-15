@@ -231,3 +231,16 @@ test("does not upload when saveMessages is disabled", async () => {
   expect(addCalls).toBe(0);
   expect(sentCount("s1")).toBe(0);
 });
+
+test("sub-agent metadata from the queue rides on the Honcho message, beside the tool type", async () => {
+  enqueue("s1", [
+    { role: "assistant", text: "391", at: "2026-12-15T00:00:00Z", metadata: { subagent: true, parent_session_id: "parent-1" } },
+    { role: "tool", text: "ran: make", at: "2026-12-15T00:00:01Z" },
+    { role: "user", text: "plain", at: "2026-12-15T00:00:02Z" },
+  ]);
+  await runFlush();
+  const sent = batches.flat();
+  expect(sent[0]).toMatchObject({ peer: "ai", text: "391", opts: { metadata: { subagent: true, parent_session_id: "parent-1" } } });
+  expect(sent[1].opts?.metadata).toEqual({ type: "tool" });
+  expect(sent[2].opts?.metadata).toBeUndefined();
+});

@@ -1,5 +1,8 @@
 import { test, expect } from "bun:test";
-import { setMcpServer, clearMcpServer, hasMcpServer, hostedMcpSkipReason, HONCHO_MCP_URL } from "../../src/connectors/mcp.ts";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { setMcpServer, clearMcpServer, hasMcpServer, hostedMcpSkipReason, readMcpServer, HONCHO_MCP_URL } from "../../src/connectors/mcp.ts";
 
 const id = { apiKey: "hch-secret", userName: "testuser", workspaceId: "codex", assistantName: "codex" };
 
@@ -65,4 +68,18 @@ test("hostedMcpSkipReason registers the hosted server only for the hosted API", 
 test("hostedMcpSkipReason honors --no-mcp even for the hosted API", () => {
   expect(hostedMcpSkipReason({ hostedApi: true, noMcpFlag: true })).toContain("--no-mcp");
   expect(hostedMcpSkipReason({ hostedApi: false, noMcpFlag: true })).toContain("--no-mcp");
+});
+
+test("a Codex sign-in registers the server with no static bearer, and readMcpServer tells them apart", () => {
+  const dir = mkdtempSync(join(tmpdir(), "codex-honcho-mcp-"));
+  const path = join(dir, "config.toml");
+  writeFileSync(path, setMcpServer("", { userName: "testuser", workspaceId: "codex" }));
+  const out = readFileSync(path, "utf-8");
+  expect(out).not.toContain("Authorization");
+  expect(out).toContain('"X-Honcho-User-Name" = "testuser"');
+  expect(readMcpServer(path)).toEqual({ url: HONCHO_MCP_URL, auth: "oauth" });
+  writeFileSync(path, setMcpServer(out, id));
+  expect(readMcpServer(path)).toEqual({ url: HONCHO_MCP_URL, auth: "key" });
+  writeFileSync(path, clearMcpServer(readFileSync(path, "utf-8")));
+  expect(readMcpServer(path)).toBeNull();
 });

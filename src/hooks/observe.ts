@@ -1,4 +1,4 @@
-import { loadConfig, memoryKey } from "../config.ts";
+import { loadLocalSettings, memoryKey } from "../config.ts";
 import { enqueue } from "../queue.ts";
 
 interface ObserveInput {
@@ -59,7 +59,7 @@ export function summarizeTool(name: string, input: Record<string, unknown>): str
 // only — instant, no network. The next writeback (Stop) flushes it along with
 // the turn, so frequent tool calls never trigger an upload of their own.
 export async function observe(input: ObserveInput): Promise<string> {
-  const config = loadConfig();
+  const config = loadLocalSettings();
   if (!config || !config.enabled || !config.saveMessages) return "";
 
   const summary = summarizeTool(input.tool_name ?? "", input.tool_input ?? {});

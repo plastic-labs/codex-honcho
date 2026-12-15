@@ -1,10 +1,14 @@
-import { loadConfig, sessionName, memoryKey, honchoSessionUrl } from "../config.ts";
+import { codexVersion, loadConfigDetailed, sessionName, memoryKey, honchoSessionUrl } from "../config.ts";
+import { expiredSignInNotice } from "../auth.ts";
+import type { HookResult } from "./output.ts";
 import { createSession, renderContext } from "../memory.ts";
 import { readContext, writeContext, isStale, markInjected } from "../cache.ts";
 
 interface RecallInput {
   cwd?: string;
   session_id?: string;
+  model?: string;
+  transcript_path?: string;
 }
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
@@ -18,16 +22,22 @@ const TOOL_HINT =
 
 // SessionStart: materialize the session and surface a lean snapshot of what we
 // know, plus a nudge to use the MCP tools for anything deeper.
-export async function recall(input: RecallInput): Promise<string> {
-  const config = loadConfig();
-  if (!config || !config.enabled) return "";
+export async function recall(input: RecallInput): Promise<HookResult> {
+  const { config, cred } = await loadConfigDetailed();
+  if (!config || !config.enabled) {
+    const notice = expiredSignInNotice(cred);
+    return notice ? { systemMessage: notice } : "";
+  }
 
   const cwd = input.cwd || process.cwd();
   const name = sessionName(config, cwd, input.session_id);
   const key = memoryKey(config, cwd, input.session_id);
 
   // Create + materialize the session once, here at SessionStart.
-  const { userPeer } = await createSession(config, name);
+  const { userPeer } = await createSession(config, name, {
+    model: input.model,
+    hostVersion: codexVersion(input.transcript_path),
+  });
 
   let ctx = !isStale(key, CACHE_TTL_MS) ? readContext(key) : null;
   if (!ctx) {

@@ -12,6 +12,15 @@ export interface Turn {
   role: Role;
   text: string;
   at?: string;
+  /** Stored on the Honcho message; set for turns of a sub-agent session. */
+  metadata?: Record<string, unknown>;
+}
+
+/** Whether a rollout belongs to a sub-agent, from its first session_meta line. */
+export interface RolloutOrigin {
+  subagent: boolean;
+  /** The thread that spawned it, when Codex records one. */
+  parentSessionId?: string;
 }
 
 interface ContentBlock {
@@ -28,6 +37,7 @@ interface RolloutEvent {
     content?: string | ContentBlock[];
     cwd?: string;
     id?: string;
+    [key: string]: unknown;
   };
 }
 
@@ -125,8 +135,38 @@ export function migrateLegacyCursor(path: string, legacyCount: number): number {
   return current;
 }
 
+const isObj = (v: unknown): v is Record<string, any> => v !== null && typeof v === "object" && !Array.isArray(v);
+
+// Codex (0.154 and 0.177) marks a sub-agent's rollout in its first session_meta:
+// thread_source "subagent" and source.subagent.thread_spawn.parent_thread_id
+// (also top-level parent_thread_id). A forked sub-agent's rollout then repeats
+// the parent's session_meta and history. The parent's hand-off is not a user
+// message: it is an `agent_message` from the parent's agent path with an
+// encrypted payload, which is never captured. A user turn in a sub-agent's
+// rollout is the person (after `codex resume` of that thread) or the parent's
+// history it inherited.
+export function readRolloutOrigin(path: string): RolloutOrigin {
+  for (const event of events(path)) {
+    if (event.type !== "session_meta") continue;
+    const p = event.payload ?? {};
+    const spawn = isObj(p.source) && isObj(p.source.subagent) ? p.source.subagent : undefined;
+    const subagent = p.thread_source === "subagent" || spawn !== undefined;
+    if (!subagent) return { subagent: false };
+    const parent = isObj(spawn?.thread_spawn) ? spawn.thread_spawn.parent_thread_id : undefined;
+    const parentSessionId = [parent, p.parent_thread_id].find((v): v is string => typeof v === "string" && v !== "");
+    return { subagent: true, ...(parentSessionId ? { parentSessionId } : {}) };
+  }
+  return { subagent: false };
+}
+
 // Read the full conversation, in order, dropping tool/reasoning/system noise.
+// Turns of a sub-agent session carry { subagent: true, parent_session_id }.
+// Which turns are kept, and their roles, do not change.
 export function readRollout(path: string): Turn[] {
+  const origin = readRolloutOrigin(path);
+  const meta = origin.subagent
+    ? { subagent: true, ...(origin.parentSessionId ? { parent_session_id: origin.parentSessionId } : {}) }
+    : undefined;
   const turns: Turn[] = [];
   for (const event of events(path)) {
     if (event.type !== "response_item") continue;
@@ -137,7 +177,7 @@ export function readRollout(path: string): Turn[] {
     const text = collectText(payload.content, payload.role === "user");
     if (!text) continue;
 
-    turns.push({ role: payload.role, text, at: event.timestamp });
+    turns.push({ role: payload.role, text, at: event.timestamp, ...(meta ? { metadata: { ...meta } } : {}) });
   }
   return turns;
 }
