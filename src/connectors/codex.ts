@@ -2,9 +2,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync } from "
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 
-// Codex loads hooks from ~/.codex/hooks.json, but only when the experimental
-// feature is switched on in ~/.codex/config.toml. We own four events; the
-// installer merges them in additively and never touches a user's own hooks.
+// Merge Honcho's command hooks with existing Codex hooks. The feature flag
+// keeps older CLI versions that require explicit opt-in working.
 
 // CODEX_HOME mirrors Codex's own env override and keeps paths injectable.
 export function codexHome(): string {
@@ -35,16 +34,15 @@ interface HooksFile {
   [key: string]: unknown;
 }
 
-// How each verb maps onto a Codex event. Stop is turn-scoped (Codex has no
-// SessionEnd), so writeback runs every turn and ships only the new tail.
+// How each verb maps onto a Codex event. Stop is turn-scoped, so writeback runs every turn and ships only the new tail.
 function hookGroupsFor(invoke: (verb: HookVerb) => string): Record<string, HookGroup[]> {
   // Only SessionStart carries a status label; the per-turn hooks run silently
-  // (and detached) to avoid spamming the UI every prompt and tool call.
+  // to avoid spamming the UI every prompt and tool call.
   return {
     SessionStart: [
       {
         // Includes `compact` so memory is re-surfaced after a context reset.
-        matcher: "startup|resume|clear|compact",
+        matcher: "startup|resume|clear|compact|fork",
         hooks: [{ type: "command", command: invoke("recall"), timeout: 30, statusMessage: "honcho" }],
       },
     ],
@@ -63,6 +61,10 @@ function hookGroupsFor(invoke: (verb: HookVerb) => string): Record<string, HookG
       {
         hooks: [{ type: "command", command: invoke("writeback"), timeout: 30 }],
       },
+    ],
+    // Retry pending messages at normal shutdown, even after an interrupted turn.
+    SessionEnd: [
+      { hooks: [{ type: "command", command: invoke("writeback"), timeout: 30 }] },
     ],
     // Flush the conversation before compaction discards it; the cursor keeps
     // this from duplicating what Stop already shipped.

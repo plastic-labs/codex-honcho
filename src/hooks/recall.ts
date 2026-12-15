@@ -1,10 +1,13 @@
-import { loadConfig, sessionName, memoryKey, honchoSessionUrl } from "../config.ts";
-import { createSession, renderContext } from "../memory.ts";
+import { resolveProject, sessionName, memoryKey, honchoSessionUrl } from "../config.ts";
+import { getSession, clientFor, renderContext } from "../memory.ts";
+import { withTranscriptLock } from "../cursor.ts";
+import { markLive } from "./writeback.ts";
 import { readContext, writeContext, isStale, markInjected } from "../cache.ts";
 
 interface RecallInput {
   cwd?: string;
   session_id?: string;
+  transcript_path?: string;
 }
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
@@ -19,15 +22,19 @@ const TOOL_HINT =
 // SessionStart: materialize the session and surface a lean snapshot of what we
 // know, plus a nudge to use the MCP tools for anything deeper.
 export async function recall(input: RecallInput): Promise<string> {
-  const config = loadConfig();
-  if (!config || !config.enabled) return "";
-
   const cwd = input.cwd || process.cwd();
+  const { config, local, notice, disabled, warnings } = resolveProject(cwd);
+  if (!config) return local && notice && !disabled ? notice : "";
+  if (!config.enabled) return "";
+
   const name = sessionName(config, cwd, input.session_id);
   const key = memoryKey(config, cwd, input.session_id);
 
-  // Create + materialize the session once, here at SessionStart.
-  const { userPeer } = await createSession(config, name);
+  const id = input.session_id;
+  if (id && config.saveMessages) await withTranscriptLock(id, () => markLive(config, id, key, input.transcript_path));
+  const userPeer = config.saveMessages
+    ? (await getSession(config, name, cwd, key)).userPeer
+    : await (await clientFor(config)).peer(config.peerName);
 
   let ctx = !isStale(key, CACHE_TTL_MS) ? readContext(key) : null;
   if (!ctx) {
@@ -39,12 +46,6 @@ export async function recall(input: RecallInput): Promise<string> {
   const block = renderContext(ctx, config.peerName, 5);
   if (block) markInjected(key, block);
 
-  // Codex surfaces SessionStart hook output to the user, so we append a deep
-  // link to this session in the Honcho GUI (parity with the Claude Code
-  // integration). We have the live session_id here, so the link is exact for
-  // every strategy — including chat-instance.
-  const link = `View this session in Honcho: ${honchoSessionUrl(config.workspace, name)}`;
-
-  const parts = [block, TOOL_HINT, link].filter(Boolean);
-  return parts.join("\n");
+  const url = honchoSessionUrl(config, name);
+  return [...(warnings ?? []), block, TOOL_HINT, url && `View this session in Honcho: ${url}`].filter(Boolean).join("\n");
 }

@@ -42,7 +42,11 @@ export function summarizeTool(name: string, input: Record<string, unknown>): str
     const cmd = shellCommand(input).trim();
     if (!cmd) return "";
     if (TRIVIAL_SHELL.some((t) => cmd === t || cmd.startsWith(t + " "))) return "";
-    return `ran: ${cmd.slice(0, 120)}`;
+    // Shell arguments can hold API keys or the entire contents of a file.
+    // Only include recognizable build/test actions or the executable name.
+    const action = cmd.match(/^(?:bun|npm|pnpm|yarn) (?:run )?(?:test|build|lint|typecheck)(?=\s|$)/)?.[0];
+    const program = cmd.match(/^[a-zA-Z][\w.-]{0,39}(?=\s|$)/)?.[0];
+    return action || program ? `ran: ${action ?? program}` : "";
   }
 
   if (name === "apply_patch") {
@@ -59,13 +63,13 @@ export function summarizeTool(name: string, input: Record<string, unknown>): str
 // only — instant, no network. The next writeback (Stop) flushes it along with
 // the turn, so frequent tool calls never trigger an upload of their own.
 export async function observe(input: ObserveInput): Promise<string> {
-  const config = loadConfig();
+  const cwd = input.cwd || process.cwd();
+  const config = loadConfig(cwd);
   if (!config || !config.enabled || !config.saveMessages) return "";
 
   const summary = summarizeTool(input.tool_name ?? "", input.tool_input ?? {});
   if (!summary) return "";
 
-  const cwd = input.cwd || process.cwd();
   enqueue(memoryKey(config, cwd, input.session_id), [{ role: "tool", text: summary, at: new Date().toISOString() }]);
   return "";
 }

@@ -1,8 +1,9 @@
-import { loadConfig, memoryKey } from "../config.ts";
-import { migrateLegacyCursor, readRollout } from "../transcript/codex.ts";
-import { readCursorState, writeCursor, selectNewTurns } from "../cursor.ts";
+import { resolveProject, memoryKey, type Config } from "../config.ts";
+import { migrateLegacyCursor, readRollout, type Turn } from "../transcript/codex.ts";
+import { withTranscriptLock, hasCursor, readCursorState, writeCursor, selectNewTurns } from "../cursor.ts";
 import { enqueue } from "../queue.ts";
-import { flush } from "./flush.ts";
+import { legacyKey } from "../session.ts";
+import { drain } from "./flush.ts";
 
 interface WritebackInput {
   session_id?: string;
@@ -10,31 +11,65 @@ interface WritebackInput {
   transcript_path?: string;
 }
 
+// A cursor written before per-block filtering counts turns under the old
+// filter. It marks a position in its rollout, so it is converted against that
+// rollout; without the rollout it cannot be, and null says so.
+function cursorPosition(name: string, rolloutPath?: string): number | null {
+  const state = readCursorState(name);
+  if (!state.legacy || state.count === 0) return state.count;
+  return rolloutPath ? migrateLegacyCursor(rolloutPath, state.count) : null;
+}
+
 // Pure-local: pull the rollout turns not yet captured into the queue and
 // advance the rollout cursor. No network — returns how many were enqueued.
-export function capture(key: string, rolloutPath: string): number {
-  const turns = readRollout(rolloutPath);
-  const state = readCursorState(key);
-  const cursor = state.legacy && state.count > 0 ? migrateLegacyCursor(rolloutPath, state.count) : state.count;
-  const { fresh, nextCursor } = selectNewTurns(turns, cursor);
+export function capture(key: string, rolloutPath: string, cursor = key): number {
+  return captureTurns(key, readRollout(rolloutPath), cursor, rolloutPath);
+}
+
+export function captureTurns(key: string, turns: Turn[], cursor: string, rolloutPath?: string): number {
+  const { fresh, nextCursor } = selectNewTurns(turns, cursorPosition(cursor, rolloutPath) ?? readCursorState(cursor).count);
   if (fresh.length === 0) return 0;
-  enqueue(key, fresh.map((t) => ({ role: t.role, text: t.text, at: t.at })));
-  writeCursor(key, nextCursor);
+  enqueue(
+    key,
+    fresh.map((t) => ({ role: t.role, text: t.text, at: t.at })),
+  );
+  writeCursor(cursor, nextCursor);
   return fresh.length;
 }
 
-// Stop / PreCompact (turn-scoped): capture this turn's new rollout tail into
-// the queue, then flush inline. Codex kills detached children when the hook
-// returns, so the upload must run in-process. Stop fires after the model has
-// already responded, so this brief upload doesn't lag the visible turn — and
-// it drains any observations queued during the turn too.
-export async function writeback(input: WritebackInput): Promise<string> {
-  const config = loadConfig();
-  if (!config || !config.enabled || !config.saveMessages) return "";
-  if (!input.transcript_path) return "";
+// The cursor describes a source transcript, not a destination. Replaying the
+// entire chat when a route changes would leak the old project's messages.
+// An older cursor counted under the previous transcript filter is converted
+// against the rollout; until a hook supplies the rollout, the live cursor waits.
+export function markLive(config: Config, id: string, key: string, rolloutPath?: string): string {
+  const cursor = "live-" + id;
+  if (!hasCursor(cursor)) {
+    const positions = [id, legacyKey(config, id), key].map((name) => cursorPosition(name, rolloutPath));
+    if (positions.every((p) => p !== null)) writeCursor(cursor, Math.max(...(positions as number[])));
+  }
+  return cursor;
+}
 
+export async function writeback(input: WritebackInput): Promise<string> {
   const cwd = input.cwd || process.cwd();
-  capture(memoryKey(config, cwd, input.session_id), input.transcript_path);
-  await flush({ cwd, session_id: input.session_id });
+  const { config, captureDisabled, invalid, local } = resolveProject(cwd);
+  const { session_id: id, transcript_path: path } = input;
+  if (!config?.enabled || !config.saveMessages) {
+    // Remember only the position, never the text, so re-enabling capture
+    // midway through a chat cannot upload turns from the disabled interval.
+    if (id && path && (captureDisabled || invalid || local)) {
+      await withTranscriptLock(id, () => {
+        const count = readRollout(path).length;
+        if (count) writeCursor("live-" + id, count);
+      });
+    }
+    return "";
+  }
+  const key = memoryKey(config, cwd, id);
+  if (path) {
+    if (id) await withTranscriptLock(id, () => capture(key, path, markLive(config, id, key, path)));
+    else capture(key, path);
+  }
+  await drain(config, cwd, id);
   return "";
 }
