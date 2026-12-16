@@ -1,270 +1,254 @@
-import { join, basename, dirname } from "node:path";
-import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, join, dirname, resolve } from "node:path";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import {
-  configPath as coreConfigPath,
-  ensureFreshCredential,
-  isCloud,
-  migrateHost,
+  DEFAULT_BASE_URL,
   pickCredential,
-  readConfigFile,
-  readGrant,
-  resolveConfig,
-  saveHost,
+  ensureFreshCredential,
   telemetryHeaders,
+  updateConfigFile,
   type Credential,
-  type Env,
-  type HostConfig,
-  type LegacyReader,
+  type CredentialSource,
 } from "@honcho-ai/harness-plugin-core";
-import { currentBranch } from "./git.ts";
+import { apiOrigin, codexLegacy, HOST, record, settings, stringValue, type SessionStrategy } from "./settings.ts";
 import { PLUGIN_VERSION } from "./version.ts";
 
-export type SessionStrategy = "per-directory" | "git-branch" | "chat-instance";
+export { findNearestGitRoot } from "./git.ts";
+export { memoryKey, sessionName } from "./session.ts";
+export type { SessionStrategy } from "./settings.ts";
 
-// Settings resolve through @honcho-ai/harness-plugin-core. codex-honcho owns one
-// block, hosts.codex in ~/.honcho/config.json: the shared keys (apiKey or oauth,
-// peerName, workspace, aiPeer, baseUrl) plus the Codex-only keys below. Nothing
-// else in the file is read once the block is migrated.
-
-export const HOST = "codex";
-export const PLUGIN = "codex-honcho";
-
-/** This plugin's OAuth client in Honcho cloud; the approval screen names it. */
-export const OAUTH_CLIENT_ID = "codex-honcho";
-/** Used while `codex-honcho` is not registered in Honcho cloud. */
-export const FALLBACK_CLIENT_ID = "honcho-cli";
-
-/** Codex-only keys kept in hosts.codex beside the shared ones. */
-const CODEX_KEYS = ["enabled", "saveMessages", "reasoningLevel", "injectPerPrompt", "sessionStrategy", "sessions"] as const;
-
-interface CodexBlock {
-  enabled?: boolean;
-  saveMessages?: boolean;
-  reasoningLevel?: string;
-  injectPerPrompt?: boolean;
-  sessionStrategy?: SessionStrategy;
-  sessions?: Record<string, string>;
+export function configPath(): string {
+  return (
+    process.env.HONCHO_CONFIG_PATH || join(process.env.HONCHO_CONFIG_DIR || join(homedir(), ".honcho"), "config.json")
+  );
 }
 
-export interface Settings {
+export interface Config {
+  apiKey: string;
+  auth?: CredentialSource | "project";
+  baseUrl: string;
+  dashboardUrl?: string;
   peerName: string;
   workspace: string;
   aiPeer: string;
-  /** Origin only: the SDK adds `/v3`. */
-  baseUrl: string;
   enabled: boolean;
   saveMessages: boolean;
   reasoningLevel: string;
-  // Inject prompt-relevant context on every turn. Off by default: lean
-  // session-start context plus the MCP tools cover depth on demand.
   injectPerPrompt: boolean;
   sessionStrategy: SessionStrategy;
+  sessionName?: string;
+  splitSubmodules?: boolean;
   sessions?: Record<string, string>;
+  localConfig?: LocalConfigInfo;
 }
 
-export interface Config extends Settings {
-  /** The token in use: HONCHO_API_KEY, the OAuth access token, or hosts.codex.apiKey. */
-  apiKey: string;
-  /** Where `apiKey` came from. */
-  auth: Omit<Credential, "token">;
+export interface LocalConfigInfo {
+  path: string;
+  root: string;
 }
 
-const isObj = (v: unknown): v is Record<string, any> => v !== null && typeof v === "object" && !Array.isArray(v);
-const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
-
-/** `process.env`, with 0.1.x's HONCHO_CONFIG_DIR mapped onto core's HONCHO_CONFIG_PATH. */
-export function envFor(base: Env = process.env): Env {
-  if (base.HONCHO_CONFIG_DIR && !base.HONCHO_CONFIG_PATH) {
-    return { ...base, HONCHO_CONFIG_PATH: join(base.HONCHO_CONFIG_DIR, "config.json") };
-  }
-  return base;
-}
-
-export function configPath(env: Env = envFor()): string {
-  return coreConfigPath(env);
-}
-
-/** Where codex-honcho keeps its own files (queue, cursors, cache): beside the config file. */
-export function dataDir(env: Env = envFor()): string {
-  return join(dirname(configPath(env)), "codex");
-}
-
-/**
- * How codex-honcho 0.1.x read the file: the key from hosts.codex.apiKey, else the
- * top-level apiKey; peerName only from the top level; workspace and aiPeer from
- * hosts.codex, else the top level (the top level wins under globalOverride); the
- * server from hosts.codex.endpoint, else the top-level endpoint (its baseUrl with
- * or without /v3, or localhost:8000 for environment "local"), else Honcho cloud.
- */
-export const codexHonchoReader: LegacyReader = (file, host) => {
-  const hosts = isObj(file.hosts) ? file.hosts : {};
-  const block: Record<string, any> = isObj(hosts[host]) ? hosts[host] : {};
-  const override = file.globalOverride === true;
-  const endpoint = isObj(block.endpoint) ? block.endpoint : isObj(file.endpoint) ? file.endpoint : undefined;
-  return {
-    apiKey: str(block.apiKey) ?? str(file.apiKey),
-    peerName: str(file.peerName),
-    workspace: override ? str(file.workspace) : (str(block.workspace) ?? str(file.workspace)),
-    aiPeer: override ? str(file.aiPeer) : (str(block.aiPeer) ?? str(file.aiPeer)),
-    baseUrl:
-      str(endpoint?.baseUrl)?.replace(/(?:\/v3)+\/?$/i, "") ??
-      (endpoint?.environment === "local" ? "http://localhost:8000" : undefined),
-  };
-};
-
-function isMigrated(block: unknown): boolean {
-  return isObj(block) && typeof block.schemaVersion === "number" && block.schemaVersion >= 2;
-}
-
-/**
- * The Codex-only keys. Once the block is migrated, only the block; before that,
- * as 0.1.x read them: the block, else the top level (`sessions` only from the top).
- */
-function codexKeys(file: Record<string, any>): CodexBlock {
-  const block = isObj(file.hosts?.[HOST]) ? file.hosts[HOST] : {};
-  if (isMigrated(block)) return pick(block);
-  const top = pick(file);
-  const own = pick(block);
-  return {
-    enabled: own.enabled ?? top.enabled,
-    saveMessages: own.saveMessages ?? top.saveMessages,
-    reasoningLevel: own.reasoningLevel ?? top.reasoningLevel,
-    injectPerPrompt: own.injectPerPrompt ?? top.injectPerPrompt,
-    sessionStrategy: own.sessionStrategy ?? top.sessionStrategy,
-    sessions: top.sessions,
-  };
-}
-
-function pick(o: Record<string, any>): CodexBlock {
-  const out: CodexBlock = {};
-  if (typeof o.enabled === "boolean") out.enabled = o.enabled;
-  if (typeof o.saveMessages === "boolean") out.saveMessages = o.saveMessages;
-  if (str(o.reasoningLevel)) out.reasoningLevel = o.reasoningLevel;
-  if (typeof o.injectPerPrompt === "boolean") out.injectPerPrompt = o.injectPerPrompt;
-  if (str(o.sessionStrategy)) out.sessionStrategy = o.sessionStrategy as SessionStrategy;
-  if (isObj(o.sessions)) out.sessions = o.sessions as Record<string, string>;
-  return out;
-}
-
-/**
- * Move a 0.1.x setup into hosts.codex, once: core's migration for the shared keys
- * (with codexHonchoReader) and the Codex-only keys the block took from the top
- * level. Touches nothing outside hosts.codex. A missing file stays missing.
- * Returns what moved.
- */
-export async function migrateConfig(env: Env = envFor()): Promise<string[]> {
-  const path = configPath(env);
-  if (!existsSync(path)) return [];
-  let file: Record<string, any>;
+// The process cwd can be canonical even when HOME or HONCHO_CONFIG_DIR
+// contains a symlink, such as /var pointing at /private/var on macOS.
+function sameLocation(a: string, b: string): boolean {
+  if (a === b) return true;
   try {
-    file = JSON.parse(readFileSync(path, "utf-8"));
+    return realpathSync(a) === realpathSync(b);
   } catch {
-    return []; // never write over a file we cannot parse
+    // First-time setup may not have created the global file yet.
+    return false;
   }
-  if (!isObj(file)) return [];
-  const block = isObj(file.hosts?.[HOST]) ? file.hosts[HOST] : {};
-  if (isMigrated(block)) return migrateHost(path, HOST, [], codexHonchoReader);
-
-  const inherited = codexKeys(file);
-  const patch: Record<string, unknown> = {};
-  for (const k of CODEX_KEYS) if (inherited[k] !== undefined && block[k] === undefined) patch[k] = inherited[k];
-  if (!Object.keys(patch).length) return migrateHost(path, HOST, [], codexHonchoReader);
-  await saveHost(path, HOST, patch as Partial<HostConfig>, codexHonchoReader);
-  return Object.keys(patch);
 }
 
-/** Every setting except the credential. No network, no writes. */
-export function loadSettings(env: Env = envFor()): Settings {
-  const file = readConfigFile(env);
-  const shared = resolveConfig(file, { host: HOST, env, legacy: codexHonchoReader });
-  const extra = codexKeys(file);
-  return {
-    peerName: shared.peerName,
-    workspace: shared.workspace,
-    aiPeer: shared.aiPeer,
-    baseUrl: shared.baseUrl,
-    enabled: extra.enabled !== false,
-    saveMessages: extra.saveMessages !== false,
-    reasoningLevel: extra.reasoningLevel ?? "low",
-    injectPerPrompt: extra.injectPerPrompt === true,
-    sessionStrategy: extra.sessionStrategy ?? "per-directory",
-    sessions: extra.sessions,
-  };
+// The nearest project file at or above cwd. The search stops below the home
+// directory, so neither the global config's directory nor anything above home
+// is a match, and a file owned by another user is skipped, as git skips a
+// repository another user owns: a shared folder such as /tmp cannot route
+// someone else's memory.
+export function findLocalConfig(cwd: string): LocalConfigInfo | null {
+  const home = resolve(process.env.HOME || homedir());
+  const globalPath = resolve(configPath());
+  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+    if (sameLocation(dir, home)) return null;
+    const path = join(dir, ".honcho", "config.json");
+    if (existsSync(path) && !sameLocation(path, globalPath) && ownedByUser(path)) {
+      return { path, root: dir };
+    }
+    if (dirname(dir) === dir) return null;
+  }
 }
 
-/** The credential for `baseUrl`, refreshing an OAuth grant near expiry. Highest wins: HONCHO_API_KEY → hosts.codex.oauth → hosts.codex.apiKey. */
-export async function resolveCredential(settings: Pick<Settings, "baseUrl">, env: Env = envFor()): Promise<Credential | null> {
-  return ensureFreshCredential({ host: HOST, baseUrl: settings.baseUrl, env, path: configPath(env), legacy: codexHonchoReader });
+function ownedByUser(path: string): boolean {
+  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  return uid === undefined || statSync(path).uid === uid;
 }
 
-/**
- * Settings plus a credential, or null when there is no usable one (callers exit
- * quietly). A dead sign-in (see `signInDead`) counts as none.
- */
-export async function loadConfig(env: Env = envFor()): Promise<Config | null> {
-  return (await loadConfigDetailed(env)).config;
-}
-
-/** `loadConfig`, plus the credential it found (null when none), for callers that report on it. */
-export async function loadConfigDetailed(env: Env = envFor()): Promise<{ config: Config | null; cred: Credential | null }> {
+// A project file can name a server and hold its key, so it belongs in
+// .gitignore, never in the repository.
+export function isTrackedByGit(path: string): boolean {
   try {
-    await migrateConfig(env);
+    execFileSync("git", ["ls-files", "--error-unmatch", "--", join(basename(dirname(path)), basename(path))], {
+      cwd: dirname(dirname(path)),
+      stdio: "ignore",
+      timeout: 3000,
+    });
+    return true;
   } catch {
-    // a locked or unwritable file still reads as it will be migrated
+    // Not in a repository, not tracked, or no git.
+    return false;
   }
-  const settings = loadSettings(env);
-  const cred = await resolveCredential(settings, env);
-  if (!cred || signInDead(cred)) return { config: null, cred };
-  const { token, ...auth } = cred;
-  return { config: { ...settings, apiKey: token, auth }, cred };
 }
 
-/**
- * Settings when a usable credential is on file, without network or writes: for
- * hooks that only queue or read the local cache (observe, prompt).
- */
-export function loadLocalSettings(env: Env = envFor()): Settings | null {
-  const settings = loadSettings(env);
-  const cred = pickCredential(readConfigFile(env), { host: HOST, baseUrl: settings.baseUrl, env, legacy: codexHonchoReader });
-  if (!cred || (cred.source === "oauth" && cred.expired && !readGrantRefreshable(env))) return null;
-  return settings;
+function readFile(path: string): Record<string, unknown> {
+  const value = JSON.parse(readFileSync(path, "utf8"));
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected a JSON object");
+  return value;
 }
 
-function readGrantRefreshable(env: Env): boolean {
-  const g = readGrant(readConfigFile(env), HOST, codexHonchoReader);
-  return !!g?.refreshToken;
+// Keep diagnostics separate from credentials. Missing or invalid configuration
+// can still be inspected and repaired while the stdio server stays connected.
+export interface Project {
+  config: Config | null;
+  local: LocalConfigInfo | null;
+  overrides: string[];
+  notice?: string;
+  // What the project file does that the user should see: it sends memory to
+  // another server than the global one, or git tracks it.
+  warnings?: string[];
+  disabled?: boolean;
+  captureDisabled?: boolean;
+  invalid?: boolean;
 }
 
-/**
- * A Codex sign-in that cannot work: the server rejected its refresh, or the
- * access token expired with no refresh token. A refresh that failed for a
- * transient reason is not dead; the server judges the old token.
- */
-export function signInDead(cred: Credential): boolean {
-  return cred.source === "oauth" && (!!cred.reauthRequired || (!!cred.expired && !cred.error));
-}
-
-/** True when the API endpoint is Honcho cloud (api.honcho.dev). */
-export function usesHostedApi(settings: Pick<Settings, "baseUrl">): boolean {
-  return isCloud(settings.baseUrl);
-}
-
-/** Codex's version, from the rollout's session_meta (`cli_version`). */
-export function codexVersion(transcriptPath?: string): string | undefined {
-  if (!transcriptPath) return undefined;
+export function resolveProject(cwd = process.cwd()): Project {
+  const local = findLocalConfig(cwd);
+  const state: Project = { config: null, local, overrides: [] };
+  let path = configPath();
   try {
-    const first = readFileSync(transcriptPath, "utf-8").split("\n", 1)[0];
-    const v = JSON.parse(first)?.payload?.cli_version;
-    return typeof v === "string" && v ? v : undefined;
+    const file = existsSync(path) ? readFile(path) : {};
+    const global = settings(file);
+    const env = process.env;
+    const globalUrl = env.HONCHO_BASE_URL ? apiOrigin(env.HONCHO_BASE_URL) : (global.baseUrl ?? DEFAULT_BASE_URL);
+    if (local) path = local.path;
+    const repo = local ? settings(readFile(local.path), true) : {};
+    state.overrides = Object.keys(repo);
+    const values = { ...global, ...repo };
+    // A project file can turn memory off, never back on.
+    if (global.enabled === false) values.enabled = false;
+    if (global.saveMessages === false) values.saveMessages = false;
+    state.disabled = values.enabled === false;
+    state.captureDisabled = state.disabled || values.saveMessages === false;
+    const baseUrl = env.HONCHO_BASE_URL ? globalUrl : (repo.baseUrl ?? globalUrl);
+    const same = baseUrl === globalUrl;
+    // Never provide an untrusted project server with the global or environment
+    // key. A Codex OAuth grant can only authenticate the cloud origin.
+    const own = !repo.baseUrl || repo.baseUrl === baseUrl ? repo.apiKey : undefined;
+    const credential =
+      same && env.HONCHO_API_KEY
+        ? { token: env.HONCHO_API_KEY, source: "env" as const }
+        : own
+          ? { token: own, source: "project" as const }
+          : pickCredential(file, { host: HOST, baseUrl, legacy: codexLegacy, env: {} });
+    if (!credential || (!same && credential.source === "apiKey")) {
+      if (values.enabled === false) state.notice = "Honcho is disabled for this project.";
+      else
+        state.notice = !same
+          ? `Add an apiKey for ${baseUrl} to ${path}. Global credentials stay on ${globalUrl}.`
+          : baseUrl === DEFAULT_BASE_URL
+            ? hasCliOnlySignIn(file)
+              ? CLI_ONLY_MESSAGE
+              : `No Honcho credential for Codex: ${LOGIN_HINT}, or pipe an API key to codex-honcho setup.`
+            : `No Honcho credential for ${baseUrl}. Run codex-honcho setup or configure ${configPath()}.`;
+      return state;
+    }
+    const config: Config = {
+      apiKey: credential.token,
+      auth: credential.source,
+      baseUrl,
+      dashboardUrl: baseUrl === DEFAULT_BASE_URL ? undefined : same ? global.dashboardUrl : repo.dashboardUrl,
+      peerName: stringValue(env.HONCHO_PEER_NAME) ?? values.peerName ?? env.USER ?? env.USERNAME ?? "user",
+      workspace: stringValue(env.HONCHO_WORKSPACE) ?? values.workspace ?? HOST,
+      aiPeer: stringValue(env.HONCHO_AI_PEER) ?? values.aiPeer ?? HOST,
+      enabled: values.enabled !== false,
+      saveMessages: values.saveMessages !== false,
+      reasoningLevel: values.reasoningLevel ?? "low",
+      injectPerPrompt: values.injectPerPrompt === true,
+      sessionStrategy: values.sessionStrategy ?? "per-directory",
+      sessionName: repo.sessionName,
+      splitSubmodules: repo.splitSubmodules,
+      sessions: Object.fromEntries(
+        Object.entries(record(file.sessions)).filter((pair): pair is [string, string] => !!stringValue(pair[1])),
+      ),
+      localConfig: local ?? undefined,
+    };
+    const warnings: string[] = [];
+    if (local && !same) warnings.push(`${local.path} sends this project's memory to ${baseUrl}, not ${globalUrl}.`);
+    if (local && isTrackedByGit(local.path))
+      warnings.push(`${local.path} is tracked by git. Keep it out of the repository: add .honcho/ to .gitignore.`);
+    return { ...state, config, ...(warnings.length ? { warnings } : {}) };
   } catch {
-    return undefined;
+    return { ...state, invalid: true, notice: `Check the JSON and Honcho API origin in ${path}. Memory is paused.` };
   }
+}
+
+export function loadConfig(cwd = process.cwd()): Config | null {
+  return resolveProject(cwd).config;
+}
+
+export async function saveConfig(patch: {
+  apiKey?: string;
+  peerName?: string;
+  workspace?: string;
+  aiPeer?: string;
+  baseUrl?: string;
+  sessionStrategy?: SessionStrategy;
+}): Promise<string> {
+  const path = configPath();
+  if (existsSync(path)) {
+    try {
+      readFile(path);
+    } catch {
+      throw new Error(`Invalid Honcho configuration in ${path}.`);
+    }
+  }
+  await updateConfigFile(path, (file) => {
+    if (file.schemaVersion > 2 || file.hosts?.codex?.schemaVersion > 2)
+      throw new Error("Update codex-honcho before changing this newer configuration.");
+    const current = settings(file);
+    const hosts = record(file.hosts);
+    const block = record(hosts[HOST]);
+    // Migrate just Codex on an explicit edit. Never persist env or local values.
+    const next: Record<string, unknown> = { ...block, ...current, ...patch, schemaVersion: 2 };
+    // Under globalOverride, 0.1.x ignored the block's own workspace and aiPeer.
+    if (file.globalOverride === true && !(Number(block.schemaVersion) >= 2))
+      for (const key of ["workspace", "aiPeer"] as const)
+        if (current[key] === undefined && patch[key] === undefined) delete next[key];
+    if (patch.baseUrl && patch.baseUrl !== (current.baseUrl ?? DEFAULT_BASE_URL)) {
+      delete next.dashboardUrl;
+      if (!patch.apiKey) delete next.apiKey;
+    }
+    if (patch.apiKey) {
+      delete next.oauth;
+      delete next.auth;
+    }
+    delete next.endpoint;
+    file.hosts = { ...hosts, [HOST]: next };
+  });
+  return path;
+}
+
+export const LOGIN_HINT = "run `codex-honcho login`";
+export const CLI_ONLY_MESSAGE =
+  "Honcho CLI is signed in through your browser. Codex needs its own sign-in: run `codex-honcho login`.";
+
+// The honcho CLI's own browser sign-in, which Codex does not use.
+export function hasCliOnlySignIn(file: Record<string, any>): boolean {
+  const grant = (v: unknown) => typeof record(v).accessToken === "string" && record(v).accessToken !== "";
+  return grant(file.oauth) || grant(record(record(file.hosts)["honcho-cli"]).oauth);
 }
 
 export interface ClientContext {
-  /** The Codex model, from the hook payload. */
   model?: string;
-  /** Codex's version. */
   hostVersion?: string;
 }
 
@@ -278,51 +262,63 @@ export function honchoClientOptions(config: Config, ctx: ClientContext = {}) {
     defaultHeaders: telemetryHeaders({
       host: HOST,
       hostVersion: ctx.hostVersion,
-      plugin: PLUGIN,
+      plugin: "codex-honcho",
       pluginVersion: PLUGIN_VERSION,
       model: ctx.model,
     }),
   };
 }
 
-function slug(s: string): string {
-  return s.toLowerCase().replace(/[^a-z0-9-_]/g, "-");
-}
-
-// Honcho session name. An explicit sessions[cwd] override always wins; otherwise
-// derived per strategy:
-//   per-directory  → <repo>                 (one session per project dir)
-//   git-branch     → <repo>-<branch>        (per branch; falls back to repo)
-//   chat-instance  → <repo>-<short id>      (one session per Codex conversation)
-// No peer prefix — the workspace already isolates a user's data.
-export function sessionName(config: Settings, cwd: string, sessionId?: string): string {
-  const override = config.sessions?.[cwd];
-  if (override) return override;
-
-  const repo = slug(basename(cwd));
-  switch (config.sessionStrategy) {
-    case "git-branch": {
-      const branch = currentBranch(cwd);
-      return branch ? `${repo}-${slug(branch)}` : repo;
-    }
-    case "chat-instance":
-      return sessionId ? `${repo}-${slug(sessionId).slice(0, 8)}` : repo;
-    case "per-directory":
-    default:
-      return repo;
+// Codex's version, from the rollout's session_meta.
+export function codexVersion(transcriptPath?: string): string | undefined {
+  if (!transcriptPath) return undefined;
+  try {
+    const first = readFileSync(transcriptPath, "utf-8").split("\n", 1)[0];
+    return stringValue(JSON.parse(first)?.payload?.cli_version);
+  } catch {
+    return undefined;
   }
 }
 
-// Stable key for cursor/cache/queue files: the Codex session id when present,
-// else the derived session name.
-export function memoryKey(config: Settings, cwd: string, sessionId?: string): string {
-  return sessionId || sessionName(config, cwd, sessionId);
+// Rejected by the server, or expired with no refresh token. A failed refresh is not dead.
+export function signInDead(cred: Credential): boolean {
+  return cred.source === "oauth" && (!!cred.reauthRequired || (!!cred.expired && !cred.error));
 }
 
-// Deep link into the Honcho GUI for a given session. The web app lives at the
-// production host regardless of the API endpoint, so we hardcode it (matching
-// the other Honcho integrations).
-export function honchoSessionUrl(workspace: string, session: string): string {
-  return `https://app.honcho.dev/explore?workspace=${encodeURIComponent(workspace)}&view=sessions&session=${encodeURIComponent(session)}`;
+export class SignInExpired extends Error {
+  constructor(readonly credential: Credential) {
+    super(`Your Codex sign-in has expired: ${LOGIN_HINT}.`);
+  }
 }
 
+export async function codexCredential(baseUrl: string): Promise<Credential | null> {
+  return ensureFreshCredential({ path: configPath(), host: HOST, baseUrl, legacy: codexLegacy, env: {} });
+}
+
+export async function refreshCredential(config: Config): Promise<void> {
+  if (config.auth !== "oauth") return;
+  const fresh = await codexCredential(config.baseUrl);
+  if (fresh?.source !== "oauth") throw new Error("Renew the Codex Honcho sign-in.");
+  if (signInDead(fresh)) throw new SignInExpired(fresh);
+  config.apiKey = fresh.token;
+}
+
+export function honchoSessionUrl(config: Config, session: string | null): string | null {
+  if (config.baseUrl === DEFAULT_BASE_URL) {
+    const root = `https://app.honcho.dev/explore?workspace=${encodeURIComponent(config.workspace)}&view=sessions`;
+    return session ? root + "&session=" + encodeURIComponent(session) : root;
+  }
+  const template = config.dashboardUrl;
+  if (!template || !/^https?:\/\//i.test(template) || /[\s\u0000-\u001f\u007f-\u009f\\]/.test(template)) return null;
+  if (!session && template.includes("{session}")) return null;
+  try {
+    const url = new URL(
+      template
+        .replaceAll("{workspace}", encodeURIComponent(config.workspace))
+        .replaceAll("{session}", encodeURIComponent(session ?? "")),
+    );
+    return url.username || url.password ? null : url.href;
+  } catch {
+    return null;
+  }
+}

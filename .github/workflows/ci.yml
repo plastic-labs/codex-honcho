@@ -31,3 +31,9 @@ jobs:
 
       - name: Test
         run: npm test
+
+      - name: Build and check the standalone CLI
+        run: |
+          npm run build
+          node dist/codex-honcho.mjs --help
+          npm pack --dry-run

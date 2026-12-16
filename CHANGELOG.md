@@ -4,26 +4,32 @@
 
 ### Added
 
-- `codex-honcho login` signs Codex in to Honcho Cloud with a device code, and `codex-honcho logout` signs it out. The sign-in is Codex's own: it is saved in `hosts.codex.oauth` in `~/.honcho/config.json` and refreshed by the hooks. Codex never reads or refreshes the honcho CLI's browser sign-in. A self-hosted Honcho keeps using an API key; sign-in is for Honcho Cloud only. (DEV-3484, #33)
-- `status` and `install` show which credential the hooks use (`HONCHO_API_KEY`, the Codex sign-in, or `hosts.codex.apiKey`) and its state, and show the hook API host and the MCP host on separate lines. With only the honcho CLI's browser sign-in, they say: "Honcho CLI is signed in through your browser. Codex needs its own sign-in: run `codex-honcho login`." (DEV-3484)
-- `install` offers to sign in when it finds no credential for Honcho Cloud. `--no-login` skips the offer.
-- When the Codex sign-in has expired and cannot be refreshed, the hooks say so once ("run `codex-honcho login`") instead of skipping memory silently. (DEV-3484)
-- Messages captured from a Codex sub-agent's session carry `{ "subagent": true, "parent_session_id": "<parent thread id>" }` in their metadata. The peer a message is saved under does not change. (DEV-3580)
-- Requests to Honcho send `X-Honcho-Host` (`codex/<Codex version> (<platform>)`), `X-Honcho-Plugin` (`codex-honcho/<version>`) and `X-Honcho-Agent-Model` (the Codex model). (DEV-2679)
+- `codex-honcho login` signs Codex in to Honcho Cloud with a device code, and `codex-honcho logout` signs it out. The sign-in is Codex's own, saved in `hosts.codex.oauth` in `~/.honcho/config.json` and refreshed by the hooks. `install` offers to sign in when it finds no credential (`--no-login` skips the offer). A self-hosted Honcho keeps using an API key.
+- A repository's `.honcho/config.json` overrides the global config for everything under it (the nearest file wins): its own workspace, peers, server, key, session strategy, or `sessionName` to pin one shared session. Keep it out of git (add `.honcho/` to `.gitignore`): session start and `status` warn when git tracks it, and name the server whenever it sends the project's memory somewhere other than the global server. The search stops below the home directory and skips a file owned by another user. A project file can turn `enabled` or `saveMessages` off, never back on. Thanks to @outpoints (#12).
+- `codex-honcho import` previews and uploads recent or archived rollouts, each to its own project's destination, and resumes after a failure.
+- The `per-repo` session strategy: every directory in a Git repository shares the Git root's session.
+- `codex-honcho config`, `set`, and `setup` (an API key on stdin), and the `get_config` and `set_config` MCP tools, inspect and edit settings without printing credentials. A self-hosted server links sessions to your own dashboard with `dashboardUrl`.
+- Messages from a Codex sub-agent's rollout carry `{ "subagent": true, "parent_session_id": "<parent thread id>" }` in their metadata, on the same peers. A forked sub-agent's copy of its parent's history is not saved a second time.
+- Requests to Honcho send `X-Honcho-Host` (`codex/<Codex version> (<platform>)`), `X-Honcho-Plugin` (`codex-honcho/<version>`) and `X-Honcho-Agent-Model` (the Codex model).
+- `install --no-mcp` skips MCP registration. It does not remove an existing entry.
 
 ### Changed
 
-- Settings resolve through `@honcho-ai/harness-plugin-core`. On first run, codex-honcho copies what 0.1.x used (key, server, peer, workspace, AI peer, and the Codex settings `injectPerPrompt`, `sessionStrategy`, `saveMessages`, `enabled`, `reasoningLevel`, `sessions`) into `hosts.codex`, once. Existing config files keep working with the same key, server, peer and workspace. Nothing outside `hosts.codex` is changed, and later changes to the top level no longer affect Codex. (DEV-2679)
-- Credential order: `HONCHO_API_KEY`, then the Codex sign-in (`hosts.codex.oauth`), then `hosts.codex.apiKey`. (DEV-2679, DEV-3484)
-- `HONCHO_PEER_NAME`, `HONCHO_WORKSPACE`, `HONCHO_AI_PEER` and `HONCHO_BASE_URL` override the file. In 0.1.x a `peerName` in the file won over `HONCHO_PEER_NAME`. `HONCHO_CONFIG_PATH` names the config file; `HONCHO_CONFIG_DIR` still works.
-- `install` records the key and peer name in `hosts.codex` instead of at the top level of the config file.
-- For a Codex sign-in, `install` registers the Honcho MCP server without a stored key. Run `codex mcp login honcho` once to sign it in.
-- The SDK gets the server's origin and adds `/v3` itself, so a self-hosted Honcho behind a path prefix works. (DEV-2679)
+- The Honcho MCP server runs locally (stdio) instead of the hosted `mcp.honcho.dev`, with the same settings and credential as the hooks. No API key is written to `config.toml`, and self-hosted servers get the tools too. Re-running `install` replaces a hosted entry left by an earlier install or by `honcho-cli install`.
+- Settings resolve through `@honcho-ai/harness-plugin-core`. Existing 0.1.x files keep working with the same key, server, peer and workspace. The first explicit edit (`set`, `setup` or `login`) moves Codex's settings into `hosts.codex` with `schemaVersion: 2`, and leaves the top level and other hosts untouched.
+- `HONCHO_PEER_NAME`, `HONCHO_WORKSPACE`, `HONCHO_AI_PEER` and `HONCHO_BASE_URL` override the file. In 0.1.x a `peerName` in the file won over `HONCHO_PEER_NAME`.
+- `chat-instance` sessions use the complete Codex thread ID, so a chat started after the upgrade gets a longer session name.
+- Queued messages and cached context are kept per destination (server, workspace, peers, session), and each live transcript is tracked once across route changes. A new session joins its repository and machine scopes on first use.
+- `status` shows the credential in use and its state (`HONCHO_API_KEY`, the Codex sign-in with its expiry, or an API key).
+- An install from a checkout stages a standalone Node bundle, like the npm install.
 
 ### Fixed
 
-- `install` no longer registers the hosted MCP server (`mcp.honcho.dev`) when the configured endpoint is self-hosted (`endpoint.baseUrl` or `environment: "local"`). The hosted server cannot reach self-hosted data, and registering it sent the self-hosted API key to `mcp.honcho.dev`. Re-running `install` removes a hosted MCP entry left by an earlier install. `install --no-mcp` skips MCP registration for any endpoint; it does not remove an existing entry. Thanks to @asdf8675309 (#29, DEV-2917).
-- Codex-injected context (`AGENTS.md` instructions, `<environment_context>`, `<recommended_plugins>` and the other injected blocks) is filtered per block instead of only at the start of the message, so it is no longer saved as something the user said. Thanks to @ruslanvasylev (#27, DEV-2870).
+- Memory no longer stops silently when Codex has no usable sign-in. When the only sign-in on file is the honcho CLI's own browser sign-in, `status` and session start say: "Honcho CLI is signed in through your browser. Codex needs its own sign-in: run `codex-honcho login`." When the Codex sign-in expires and cannot be refreshed, the hooks say so once, and turns stay queued until you sign in again.
+- A self-hosted setup no longer sends its API key to `mcp.honcho.dev`. Thanks to @asdf8675309 (#29) for the first fix.
+- Shell tool observations keep only the program name or a build/test action, not the command's arguments, which can hold keys or file contents.
+- Codex-injected context (`AGENTS.md` instructions, `<environment_context>`, `<recommended_plugins>` and the other injected blocks) is filtered per block instead of only at the start of the message, so it is no longer saved as something the user said. Thanks to @ruslanvasylev (#27).
+- Pending messages are retried when a chat ends (`SessionEnd`), even after an interrupted turn.
 
 ## 0.1.1
 

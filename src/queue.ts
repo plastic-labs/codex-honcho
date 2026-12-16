@@ -1,14 +1,14 @@
-import { dataDir } from "./config.ts";
+import { stateDir } from "./state.ts";
 import { join } from "node:path";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, appendFileSync } from "node:fs";
 
 // A durable, human-readable outbox. Capture hooks append here instantly (local,
-// no network) so everything recorded is visible live (`tail -f`); a background
-// flush drains pending entries to Honcho and advances a sent high-water-mark.
+// no network) so everything recorded is visible live (`tail -f`). Writeback
+// drains pending entries to Honcho and advances a sent high-water-mark.
 // Unsent entries stay put and retry on the next flush.
 
 export function queueDir(): string {
-  return join(dataDir(), "queue");
+  return stateDir("queue");
 }
 
 export interface QueueEntry {
@@ -35,8 +35,8 @@ function sentPath(key: string): string {
 
 export function enqueue(key: string, entries: QueueEntry[]): void {
   if (entries.length === 0) return;
-  mkdirSync(queueDir(), { recursive: true });
-  appendFileSync(queuePath(key), entries.map((e) => JSON.stringify(e)).join("\n") + "\n");
+  mkdirSync(queueDir(), { recursive: true, mode: 0o700 });
+  appendFileSync(queuePath(key), entries.map((e) => JSON.stringify(e)).join("\n") + "\n", { mode: 0o600 });
 }
 
 export function readQueue(key: string): QueueEntry[] {
@@ -69,7 +69,7 @@ export function sentCount(key: string): number {
 }
 
 export function setSentCount(key: string, n: number): void {
-  mkdirSync(queueDir(), { recursive: true });
+  mkdirSync(queueDir(), { recursive: true, mode: 0o700 });
   writeFileSync(sentPath(key), String(n));
 }
 

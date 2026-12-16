@@ -12,8 +12,7 @@ const INJECT_EVENT: Record<string, string> = {
   prompt: "UserPromptSubmit",
 };
 
-// What the hook prints. Codex reads stdout as JSON: additionalContext goes to the
-// model (for the inject events), systemMessage is shown to the user.
+// Codex shows systemMessage to the user and gives additionalContext to the model.
 export function hookPayload(verb: string, out: HookResult): string {
   const { context, systemMessage } = typeof out === "string" ? { context: out, systemMessage: undefined } : out;
   if (!context && !systemMessage) return "";

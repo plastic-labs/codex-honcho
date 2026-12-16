@@ -2,51 +2,31 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { DEFAULT_CONFIG_PATH } from "./codex.ts";
 
-// Honcho runs a hosted MCP server at https://mcp.honcho.dev (streamable HTTP,
-// verified at the bare root — /mcp 404s). Rather than ship our own, we register
-// it in ~/.codex/config.toml so Codex gets the active recall tools
-// (search/chat/get_peer_context/...). Auth + identity ride as static http_headers
-// read from ~/.honcho/config.json at install (Authorization + X-Honcho-*).
-
-export const HONCHO_MCP_URL = "https://mcp.honcho.dev";
+// Codex launches our local stdio MCP server. It resolves the active cwd's Honcho
+// config and calls the SDK directly, so repo-local workspace and endpoint values
+// apply without putting credentials in config.toml.
 
 // We own a fenced region of config.toml so we can rewrite/remove it cleanly
 // without parsing the whole TOML document.
 const BLOCK_START = "# >>> codex-honcho (honcho mcp) >>>";
 const BLOCK_END = "# <<< codex-honcho (honcho mcp) <<<";
 
-export interface McpIdentity {
-  /** Sent as a static bearer. Omitted for a Codex sign-in: its access token lasts an hour, so Codex signs the server in itself (`codex mcp login honcho`). */
-  apiKey?: string;
-  userName: string;
-  workspaceId?: string;
-  assistantName?: string;
+export interface McpCommand {
+  command: string;
+  args: string[];
 }
 
-// TOML basic strings use the same escaping as JSON for our inputs (keys, names,
-// hch- tokens), so JSON.stringify yields a valid quoted TOML value.
+// The generated command and argument strings use JSON-compatible escaping.
 function tomlString(value: string): string {
   return JSON.stringify(value);
 }
 
-function buildBlock(id: McpIdentity): string {
-  // Auth + identity all ride as static http_headers. Codex rejects a top-level
-  // `bearer_token` for streamable_http servers ("not supported"), so we send the
-  // key as an inline `Authorization: Bearer …` header instead — same wire result,
-  // and it keeps the zero-env-var install (key read from ~/.honcho/config.json).
-  // X-Honcho-User-Name is required; workspace/assistant are optional.
-  const headers = [
-    ...(id.apiKey ? [`"Authorization" = ${tomlString(`Bearer ${id.apiKey}`)}`] : []),
-    `"X-Honcho-User-Name" = ${tomlString(id.userName)}`,
-  ];
-  if (id.workspaceId) headers.push(`"X-Honcho-Workspace-ID" = ${tomlString(id.workspaceId)}`);
-  if (id.assistantName) headers.push(`"X-Honcho-Assistant-Name" = ${tomlString(id.assistantName)}`);
-
+function buildBlock(invoke: McpCommand): string {
   return [
     BLOCK_START,
     "[mcp_servers.honcho]",
-    `url = ${tomlString(HONCHO_MCP_URL)}`,
-    `http_headers = { ${headers.join(", ")} }`,
+    `command = ${tomlString(invoke.command)}`,
+    `args = ${JSON.stringify(invoke.args)}`,
     BLOCK_END,
   ].join("\n");
 }
@@ -95,54 +75,89 @@ function stripBlock(content: string): string {
   return parts.length ? `${parts.join("\n\n")}\n` : "";
 }
 
+// Codex can serialize config.toml without comments. Recognize only the two
+// launch commands we generate, and Honcho's hosted server, leaving custom
+// servers and options alone.
+const SERVER_HEADER = /^\s*\[\s*mcp_servers\.honcho\s*\]\s*(?:#.*)?$/;
+
+// Honcho's hosted server as codex-honcho 0.1.x (`url` plus a bearer header) or
+// `honcho-cli install` (an mcp-remote bridge with the key in its args)
+// registered it. Both hold an API key in config.toml; the local server replaces them.
+const HOSTED = /mcp\.honcho\.dev/;
+
+// Split config.toml lines into the [mcp_servers.honcho] table with its
+// subtables, wherever they are, and everything else.
+function splitHonchoTables(lines: string[]) {
+  const honcho: string[] = [];
+  const rest: string[] = [];
+  let inHoncho = false;
+  for (const line of lines) {
+    const header = line.trim().match(/^\[+\s*([^\]]+?)\s*\]+\s*(#.*)?$/);
+    if (header) inHoncho = header[1] === "mcp_servers.honcho" || header[1].startsWith("mcp_servers.honcho.");
+    (inHoncho ? honcho : rest).push(line);
+  }
+  return { honcho, rest };
+}
+
+function unfencedServer(content: string) {
+  const lines = content.split("\n");
+  const start = lines.findIndex(line => SERVER_HEADER.test(line));
+  if (start < 0) return;
+  const { honcho, rest } = splitHonchoTables(lines);
+  if (honcho.some(line => !line.trimStart().startsWith("#") && HOSTED.test(line))) {
+    return { command: undefined, args: [] as string[], remaining: rest.join("\n") };
+  }
+  let end = start + 1;
+  while (end < lines.length && !lines[end].trimStart().startsWith("[")) end++;
+  const fields = lines.slice(start + 1, end).map(line => line.trim()).filter(Boolean);
+  if (fields.length !== 2) return;
+  const command = fields.find(line => /^command\s*=/.test(line))?.match(/=\s*"(node|bun)"$/)?.[1];
+  const raw = fields.find(line => /^args\s*=/.test(line))?.replace(/^args\s*=\s*/, "");
+  if (!command || !raw) return;
+  let args: unknown;
+  try {
+    args = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (!Array.isArray(args) || !args.every(arg => typeof arg === "string") || args.at(-1) !== "mcp") return;
+  if (command === "node") {
+    if (args.length !== 2 || !/(^|[\\/])codex-honcho\.mjs$/.test(args[0])) return;
+  } else if (args.length !== 3 || args[0] !== "run" || !/(^|[\\/])codex-honcho\.ts$/.test(args[1])) {
+    return;
+  }
+  return { command, args, remaining: [...lines.slice(0, start), ...lines.slice(end)].join("\n") };
+}
+
 // Replace any existing block with a fresh one; idempotent.
-export function setMcpServer(content: string, id: McpIdentity): string {
-  const base = stripBlock(content).trimEnd();
-  const block = buildBlock(id);
+export function setMcpServer(content: string, invoke: McpCommand): string {
+  const stripped = stripBlock(content);
+  const existing = unfencedServer(stripped);
+  if (existing?.command === invoke.command && JSON.stringify(existing.args) === JSON.stringify(invoke.args)) {
+    return stripped;
+  }
+  const base = (existing?.remaining ?? stripped).trimEnd();
+  if (base.split("\n").some(line => SERVER_HEADER.test(line))) {
+    throw new Error("Existing [mcp_servers.honcho] has custom settings. Resolve the conflict in config.toml first.");
+  }
+  const block = buildBlock(invoke);
   return base ? `${base}\n\n${block}\n` : `${block}\n`;
 }
 
 export function clearMcpServer(content: string): string {
-  return stripBlock(content).trimEnd() + "\n";
+  const stripped = stripBlock(content);
+  return (unfencedServer(stripped)?.remaining ?? stripped).trimEnd() + "\n";
 }
 
 export function hasMcpServer(content: string): boolean {
-  return content.includes(BLOCK_START);
+  return content.includes(BLOCK_START) || !!unfencedServer(content);
 }
 
-// The hosted MCP server only serves data held by the hosted API. For a
-// self-hosted endpoint it cannot see the user's data, and registering it would
-// send the self-hosted API key to mcp.honcho.dev. Returns the reason to skip
-// registration, or null when registration is appropriate.
-export function hostedMcpSkipReason(opts: { hostedApi: boolean; noMcpFlag: boolean }): string | null {
-  if (opts.noMcpFlag) return "--no-mcp was given";
-  if (!opts.hostedApi) return "the configured endpoint is self-hosted, and the hosted MCP server (mcp.honcho.dev) cannot reach its data";
-  return null;
-}
-
-export function installMcpServer(id: McpIdentity, configPath: string = DEFAULT_CONFIG_PATH): void {
+export function installMcpServer(invoke: McpCommand, configPath: string = DEFAULT_CONFIG_PATH): void {
   mkdirSync(dirname(configPath), { recursive: true });
   const existing = existsSync(configPath) ? readFileSync(configPath, "utf-8") : "";
-  writeFileSync(configPath, setMcpServer(existing, id));
-}
-
-export interface McpRegistration {
-  url: string;
-  /** "key" when a static bearer is registered, "oauth" when Codex signs the server in itself. */
-  auth: "key" | "oauth";
-}
-
-/** What `install` registered in config.toml, or null. */
-export function readMcpServer(configPath: string = DEFAULT_CONFIG_PATH): McpRegistration | null {
-  if (!existsSync(configPath)) return null;
-  const content = readFileSync(configPath, "utf-8");
-  const start = content.indexOf(BLOCK_START);
-  if (start < 0) return null;
-  const end = content.indexOf(BLOCK_END, start);
-  const block = content.slice(start, end < 0 ? undefined : end);
-  const url = block.match(/^url\s*=\s*"([^"]*)"/m)?.[1];
-  if (!url) return null;
-  return { url, auth: /"Authorization"\s*=/.test(block) ? "key" : "oauth" };
+  const updated = setMcpServer(existing, invoke);
+  if (updated !== existing) writeFileSync(configPath, updated);
 }
 
 export function removeMcpServer(configPath: string = DEFAULT_CONFIG_PATH): boolean {

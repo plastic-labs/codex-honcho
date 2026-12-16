@@ -1,14 +1,12 @@
 import { join } from "node:path";
 import { mkdirSync, writeFileSync, unlinkSync, readFileSync } from "node:fs";
-import { codexVersion, loadConfig, sessionName, memoryKey, type Config } from "../config.ts";
+import { loadConfig, sessionName, memoryKey, type ClientContext, type Config } from "../config.ts";
 import { getSession } from "../memory.ts";
 import { readQueue, sentCount, setSentCount, queueDir, safe, type QueueEntry } from "../queue.ts";
 
 interface FlushInput {
   cwd?: string;
   session_id?: string;
-  model?: string;
-  transcript_path?: string;
 }
 
 // Honcho's per-message content ceiling is ~25k chars; stay just under it.
@@ -68,7 +66,7 @@ function messagesForEntry(
 ): PeerMessage[] {
   const peer = entry.role === "user" ? userPeer : aiPeer;
   const body = entry.role === "tool" ? `[tool] ${entry.text}` : entry.text;
-  const metadata = { ...(entry.role === "tool" ? { type: "tool" } : {}), ...(entry.metadata ?? {}) };
+  const metadata = { ...(entry.role === "tool" && { type: "tool" }), ...entry.metadata };
   return chunkText(body).map((piece) =>
     peer.message(piece, {
       createdAt: entry.at,
@@ -109,26 +107,31 @@ function releaseLock(key: string): void {
   }
 }
 
-// Background worker: drain pending queue entries to Honcho, in order, and
+// Manual flush: drain pending queue entries to Honcho, in order, and
 // advance the sent marker only on success so failures retry next time.
-export async function flush(input: FlushInput, loaded?: Config): Promise<string> {
-  const config = loaded ?? (await loadConfig());
+export async function flush(input: FlushInput): Promise<string> {
+  const cwd = input.cwd || process.cwd();
+  const config = loadConfig(cwd);
   if (!config || !config.enabled || !config.saveMessages) return "";
 
-  const cwd = input.cwd || process.cwd();
-  const name = sessionName(config, cwd, input.session_id);
-  const key = memoryKey(config, cwd, input.session_id);
+  await drain(config, cwd, input.session_id);
+  return "";
+}
 
-  if (!acquireLock(key)) return "";
+// Consume the same resolved destination used at capture time, even if the
+// project configuration changes during an upload or an import overrides it.
+export async function drain(config: Config, cwd: string, id?: string, client: ClientContext = {}): Promise<boolean> {
+  if (!config.enabled || !config.saveMessages) return false;
+  const name = sessionName(config, cwd, id);
+  const key = memoryKey(config, cwd, id);
+
+  if (!acquireLock(key)) return false;
   try {
     const all = readQueue(key);
     const start = sentCount(key);
-    if (all.length - start <= 0) return "";
+    if (all.length - start <= 0) return true;
 
-    const { session, userPeer, aiPeer } = await getSession(config, name, {
-      model: input.model,
-      hostVersion: codexVersion(input.transcript_path),
-    });
+    const { session, userPeer, aiPeer } = await getSession(config, name, cwd, key, client);
     let batch: PeerMessage[] = [];
 
     // Drain pending entries in order, flushing only at entry boundaries so the
@@ -152,5 +155,5 @@ export async function flush(input: FlushInput, loaded?: Config): Promise<string>
   } finally {
     releaseLock(key);
   }
-  return "";
+  return true;
 }

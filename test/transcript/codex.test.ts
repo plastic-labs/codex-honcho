@@ -3,7 +3,8 @@ import { writeFileSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { readRollout, readRolloutCwd, readRolloutOrigin } from "../../src/transcript/codex.ts";
+import { parseRollout, readRollout, readRolloutCwd } from "../../src/transcript/codex.ts";
+import { codexVersion } from "../../src/config.ts";
 
 const FIXTURE = fileURLToPath(new URL("../fixtures/codex-rollout.jsonl", import.meta.url));
 
@@ -138,24 +139,30 @@ test("keeps a user block whose own heading merely ends in 'instructions'", () =>
   expect(readRollout(path)).toHaveLength(1);
 });
 
-// Rollouts recorded from real Codex runs that spawned a sub-agent (DEV-3580).
+// Rollouts recorded from real Codex runs that spawned a sub-agent.
 const fixture = (name: string) => fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url));
 
 test("a sub-agent's turns carry subagent and the parent session id (Codex 0.177.4)", () => {
-  const path = fixture("codex-0.177.4-subagent-rollout.jsonl");
-  expect(readRolloutOrigin(path)).toEqual({ subagent: true, parentSessionId: "01a27a20-d3bd-7f00-b9db-4cb86ae0af82" });
-  const turns = readRollout(path);
-  // The hand-off is an encrypted agent_message, never a user turn: nothing is saved as the person.
+  const turns = readRollout(fixture("codex-0.177.4-subagent-rollout.jsonl"));
+  // The hand-off is an encrypted agent_message, never a user turn.
   expect(turns.map((t) => [t.role, t.text])).toEqual([["assistant", "391"]]);
   expect(turns[0].metadata).toEqual({ subagent: true, parent_session_id: "01a27a20-d3bd-7f00-b9db-4cb86ae0af82" });
 });
 
-test("a forked sub-agent keeps the turns it inherited, marked, with roles unchanged (Codex 0.177.4)", () => {
-  const path = fixture("codex-0.177.4-forked-subagent-rollout.jsonl");
-  const turns = readRollout(path);
-  expect(turns.map((t) => t.role)).toEqual(["user", "assistant", "assistant"]);
-  expect(turns[0].text).toStartWith("Use your spawn_agent tool");
-  for (const t of turns) expect(t.metadata).toEqual({ subagent: true, parent_session_id: "01a27a1f-aa74-7b02-8bcf-4d76235000e2" });
+test("a forked sub-agent skips the parent history it inherited (Codex 0.177.4)", () => {
+  const { id, turns } = parseRollout(fixture("codex-0.177.4-forked-subagent-rollout.jsonl"));
+  expect(id).toBe("01a27a1f-b864-7b22-b170-ee40445471ce");
+  expect(turns.map((t) => [t.role, t.text])).toEqual([["assistant", "391"]]);
+  expect(turns[0].metadata).toEqual({ subagent: true, parent_session_id: "01a27a1f-aa74-7b02-8bcf-4d76235000e2" });
+});
+
+test("a forked sub-agent with no sign of its own turns keeps everything", () => {
+  const path = writeRollout([
+    { type: "session_meta", payload: { id: "child", cwd: "/w", thread_source: "subagent", forked_from_id: "parent" } },
+    { type: "session_meta", payload: { id: "parent", cwd: "/w" } },
+    { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] } },
+  ]);
+  expect(readRollout(path).map((t) => t.text)).toEqual(["hi"]);
 });
 
 test("Codex 0.154.0 records a sub-agent the same way", () => {
@@ -166,17 +173,22 @@ test("Codex 0.154.0 records a sub-agent the same way", () => {
 });
 
 test("the parent session's turns carry no sub-agent metadata", () => {
-  const path = fixture("codex-0.177.4-parent-rollout.jsonl");
-  expect(readRolloutOrigin(path)).toEqual({ subagent: false });
-  const turns = readRollout(path);
+  const turns = readRollout(fixture("codex-0.177.4-parent-rollout.jsonl"));
   expect(turns).toHaveLength(3);
   for (const t of turns) expect(t.metadata).toBeUndefined();
 });
 
 test("a sub-agent whose parent is not recorded is still marked", () => {
   const path = writeRollout([
-    { type: "session_meta", payload: { id: "child", thread_source: "subagent" } },
+    { type: "session_meta", payload: { id: "child", cwd: "/w", thread_source: "subagent" } },
     { type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "done" }] } },
   ]);
   expect(readRollout(path)[0].metadata).toEqual({ subagent: true });
+});
+
+test("the Codex version comes from the rollout's session_meta", () => {
+  const path = writeRollout([{ type: "session_meta", payload: { cli_version: "0.177.4" } }]);
+  expect(codexVersion(path)).toBe("0.177.4");
+  expect(codexVersion(join(path, "missing"))).toBeUndefined();
+  expect(codexVersion(undefined)).toBeUndefined();
 });

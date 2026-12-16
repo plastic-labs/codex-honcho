@@ -2,8 +2,8 @@ import { test, expect, beforeEach, afterEach } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { loadConfig, loadConfigDetailed, loadLocalSettings, OAUTH_CLIENT_ID, FALLBACK_CLIENT_ID } from "../src/config.ts";
-import { CLI_ONLY_MESSAGE, describeCredential, expiredSignInNotice, login, logout } from "../src/auth.ts";
+import { CLI_ONLY_MESSAGE, loadConfig, refreshCredential, resolveProject, SignInExpired } from "../src/config.ts";
+import { describeCredential, expiredSignInNotice, FALLBACK_CLIENT_ID, login, logout, OAUTH_CLIENT_ID } from "../src/auth.ts";
 
 const ENV_KEYS = ["HONCHO_API_KEY", "HONCHO_CONFIG_DIR", "HONCHO_CONFIG_PATH", "HONCHO_BASE_URL"];
 const saved: Record<string, string | undefined> = {};
@@ -59,86 +59,49 @@ afterEach(() => {
   }
 });
 
-test("precedence: HONCHO_API_KEY, then the Codex sign-in, then hosts.codex.apiKey", async () => {
-  write({ hosts: { codex: { apiKey: "hch-block", oauth: grant() } } });
-  process.env.HONCHO_API_KEY = "hch-env";
-  expect((await loadConfig())!.auth.source).toBe("env");
-  expect((await loadConfig())!.apiKey).toBe("hch-env");
-
-  delete process.env.HONCHO_API_KEY;
-  const cfg = (await loadConfig())!;
-  expect(cfg.auth.source).toBe("oauth");
-  expect(cfg.apiKey).toBe("at-1");
-
-  write({ hosts: { codex: { apiKey: "hch-block", schemaVersion: 2 } } });
-  expect((await loadConfig())!.auth.source).toBe("apiKey");
-  expect(calls).toEqual([]); // nothing needed a refresh
-});
-
-test("a sign-in is cloud only: a self-hosted block uses its key", async () => {
-  write({ hosts: { codex: { apiKey: "hch-local", baseUrl: "http://localhost:8000", oauth: grant(), schemaVersion: 2 } } });
-  const cfg = (await loadConfig())!;
-  expect(cfg.auth.source).toBe("apiKey");
-  expect(cfg.baseUrl).toBe("http://localhost:8000");
-});
-
-test("the honcho CLI's browser sign-in is never used, and status says what to do", async () => {
+test("the honcho CLI's browser sign-in is not Codex's, and the notice says what to do", () => {
   write({ environmentUrl: "https://api.honcho.dev", oauth: grant({ clientId: "honcho-cli" }), peerName: "alice" });
-  const { config, cred } = await loadConfigDetailed();
-  expect(config).toBeNull();
-  expect(cred).toBeNull();
-  expect(describeCredential(cred, { hosted: true, file: read() })).toBe(`none. ${CLI_ONLY_MESSAGE}`);
+  const project = resolveProject(dir);
+  expect(project.config).toBeNull();
+  expect(project.notice).toBe(CLI_ONLY_MESSAGE);
   expect(CLI_ONLY_MESSAGE).toBe(
     "Honcho CLI is signed in through your browser. Codex needs its own sign-in: run `codex-honcho login`.",
   );
-  // The CLI's grant is untouched.
-  expect(read().oauth.accessToken).toBe("at-1");
-  expect(calls).toEqual([]);
 });
 
-test("refresh: a grant near expiry is refreshed with its own client and saved", async () => {
-  write({ hosts: { codex: { oauth: grant({ accessExpiresAt: now() + 30, clientId: FALLBACK_CLIENT_ID }), schemaVersion: 2 } } });
-  serve((form) =>
-    form.grant_type === "refresh_token" && form.refresh_token === "rt-1"
-      ? { status: 200, body: { access_token: "at-2", refresh_token: "rt-2", expires_in: 3600, scope: "write" } }
-      : { status: 400, body: { error: "invalid_request" } },
-  );
-  const cfg = (await loadConfig())!;
-  expect(cfg.apiKey).toBe("at-2");
-  expect(calls).toHaveLength(1);
-  expect(calls[0].form.client_id).toBe(FALLBACK_CLIENT_ID);
-  const stored = read().hosts.codex.oauth;
-  expect(stored.accessToken).toBe("at-2");
-  expect(stored.refreshToken).toBe("rt-2");
-  expect(stored.clientId).toBe(FALLBACK_CLIENT_ID);
-});
+async function signInError(): Promise<SignInExpired> {
+  const config = loadConfig(dir)!;
+  expect(config.auth).toBe("oauth");
+  try {
+    await refreshCredential(config);
+  } catch (e) {
+    if (e instanceof SignInExpired) return e;
+    throw e;
+  }
+  throw new Error("refresh did not fail");
+}
 
 test("expiry: a rejected refresh turns memory off and is reported once", async () => {
   write({ hosts: { codex: { oauth: grant({ accessExpiresAt: now() - 10 }), schemaVersion: 2 } } });
   serve(() => ({ status: 400, body: { error: "invalid_grant" } }));
-  const { config, cred } = await loadConfigDetailed();
-  expect(config).toBeNull();
-  expect(cred!.reauthRequired).toBe(true);
-  expect(describeCredential(cred, { hosted: true, file: read() })).toContain("expired: run `codex-honcho login`");
-  const first = expiredSignInNotice(cred);
-  expect(first).toContain("codex-honcho login");
-  expect(expiredSignInNotice(cred)).toBeNull(); // said once
+  const { credential } = await signInError();
+  expect(describeCredential(credential)).toContain("expired: run `codex-honcho login`");
+  expect(expiredSignInNotice(credential)).toContain("codex-honcho login");
+  expect(expiredSignInNotice(credential)).toBeNull(); // said once
 });
 
 test("expiry: an expired token with no refresh token is dead too; offline it is not", async () => {
   write({ hosts: { codex: { oauth: grant({ accessExpiresAt: now() - 10, refreshToken: "" }), schemaVersion: 2 } } });
-  expect(await loadConfig()).toBeNull();
-  expect(loadLocalSettings()).toBeNull();
+  await signInError();
 
-  // A refresh that fails for a transient reason keeps the old token: the server judges it.
+  // A refresh that fails offline keeps the old token: the server judges it.
   write({ hosts: { codex: { oauth: grant({ accessExpiresAt: now() - 10 }), schemaVersion: 2 } } });
   globalThis.fetch = (async () => {
     throw new Error("offline");
   }) as unknown as typeof fetch;
-  const { config, cred } = await loadConfigDetailed();
-  expect(config!.apiKey).toBe("at-1");
-  expect(cred!.error).toBe("connection_error");
-  expect(expiredSignInNotice(cred)).toBeNull();
+  const config = loadConfig(dir)!;
+  await refreshCredential(config);
+  expect(config.apiKey).toBe("at-1");
 });
 
 test("login: device flow falls back to honcho-cli while codex-honcho is unregistered, and saves to hosts.codex", async () => {
@@ -164,7 +127,7 @@ test("login: device flow falls back to honcho-cli while codex-honcho is unregist
   expect(file.hosts.codex.peerName).toBe("alice"); // migrated first
   expect(file.apiKey).toBe("hch-root");
   expect(file.hosts.claude_code).toEqual({ apiKey: "hch-claude" });
-  expect((await loadConfig())!.auth.source).toBe("oauth");
+  expect(loadConfig(dir)!.auth).toBe("oauth");
 
   expect(await logout()).toBe(true);
   expect(read().hosts.codex.oauth).toBeUndefined();

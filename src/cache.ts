@@ -1,13 +1,13 @@
-import { dataDir } from "./config.ts";
+import { stateDir } from "./state.ts";
 import { join } from "node:path";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 // Session-start context is cached so a resume/clear doesn't re-fetch, and so
 // the per-prompt hook (when enabled) can serve instantly without a network
 // round trip. lastInjected dedupes repeat injections.
 
 function cacheDir(): string {
-  return join(dataDir(), "context");
+  return stateDir("context");
 }
 
 export interface CachedContext {
@@ -30,11 +30,12 @@ export function readContext(key: string): CachedContext | null {
 }
 
 export function writeContext(key: string, representation?: string | null, peerCard?: string[] | null): void {
-  mkdirSync(cacheDir(), { recursive: true });
+  mkdirSync(cacheDir(), { recursive: true, mode: 0o700 });
   const prev = readContext(key);
   writeFileSync(
     cachePath(key),
     JSON.stringify({ representation, peerCard, at: Date.now(), lastInjected: prev?.lastInjected }),
+    { mode: 0o600 },
   );
 }
 
@@ -50,6 +51,6 @@ export function lastInjected(key: string): string | undefined {
 export function markInjected(key: string, text: string): void {
   const c = readContext(key);
   if (!c) return;
-  mkdirSync(cacheDir(), { recursive: true });
-  writeFileSync(cachePath(key), JSON.stringify({ ...c, lastInjected: text }));
+  mkdirSync(cacheDir(), { recursive: true, mode: 0o700 });
+  writeFileSync(cachePath(key), JSON.stringify({ ...c, lastInjected: text }), { mode: 0o600 });
 }
