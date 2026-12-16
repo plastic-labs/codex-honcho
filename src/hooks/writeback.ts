@@ -1,4 +1,6 @@
-import { resolveProject, memoryKey, type Config } from "../config.ts";
+import { codexVersion, resolveProject, memoryKey, SignInExpired, type Config } from "../config.ts";
+import { expiredSignInNotice } from "../auth.ts";
+import type { HookResult } from "./output.ts";
 import { migrateLegacyCursor, readRollout, type Turn } from "../transcript/codex.ts";
 import { withTranscriptLock, hasCursor, readCursorState, writeCursor, selectNewTurns } from "../cursor.ts";
 import { enqueue } from "../queue.ts";
@@ -9,6 +11,7 @@ interface WritebackInput {
   session_id?: string;
   cwd?: string;
   transcript_path?: string;
+  model?: string;
 }
 
 // A cursor written before per-block filtering counts turns under the old
@@ -31,7 +34,7 @@ export function captureTurns(key: string, turns: Turn[], cursor: string, rollout
   if (fresh.length === 0) return 0;
   enqueue(
     key,
-    fresh.map((t) => ({ role: t.role, text: t.text, at: t.at })),
+    fresh.map((t) => ({ role: t.role, text: t.text, at: t.at, ...(t.metadata && { metadata: t.metadata }) })),
   );
   writeCursor(cursor, nextCursor);
   return fresh.length;
@@ -50,7 +53,7 @@ export function markLive(config: Config, id: string, key: string, rolloutPath?: 
   return cursor;
 }
 
-export async function writeback(input: WritebackInput): Promise<string> {
+export async function writeback(input: WritebackInput): Promise<HookResult> {
   const cwd = input.cwd || process.cwd();
   const { config, captureDisabled, invalid, local } = resolveProject(cwd);
   const { session_id: id, transcript_path: path } = input;
@@ -70,6 +73,12 @@ export async function writeback(input: WritebackInput): Promise<string> {
     if (id) await withTranscriptLock(id, () => capture(key, path, markLive(config, id, key, path)));
     else capture(key, path);
   }
-  await drain(config, cwd, id);
+  try {
+    await drain(config, cwd, id, { model: input.model, hostVersion: codexVersion(path) });
+  } catch (e) {
+    if (!(e instanceof SignInExpired)) throw e;
+    const notice = expiredSignInNotice(e.credential);
+    return notice ? { systemMessage: notice } : "";
+  }
   return "";
 }

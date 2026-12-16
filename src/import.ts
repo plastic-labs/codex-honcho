@@ -2,7 +2,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
 import { codexHome } from "./connectors/codex.ts";
-import { loadConfig, memoryKey, sessionName } from "./config.ts";
+import { codexVersion, loadConfig, memoryKey, sessionName } from "./config.ts";
 import { legacyKey } from "./session.ts";
 import { hasCursor, readCursor, selectNewTurns, withTranscriptLock } from "./cursor.ts";
 import { captureTurns } from "./hooks/writeback.ts";
@@ -78,7 +78,7 @@ export async function importRollouts(args: string[], log = console.log) {
           counts.skipped++;
           continue;
         }
-        if (!(await drain(config, cwd, id))) throw new Error("Queue busy");
+        if (!(await drain(config, cwd, id, { hostVersion: codexVersion(path) }))) throw new Error("Queue busy");
       }
       counts.transcripts++;
     } catch {

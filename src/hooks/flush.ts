@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { mkdirSync, writeFileSync, unlinkSync, readFileSync } from "node:fs";
-import { loadConfig, sessionName, memoryKey, type Config } from "../config.ts";
+import { loadConfig, sessionName, memoryKey, type ClientContext, type Config } from "../config.ts";
 import { getSession } from "../memory.ts";
 import { readQueue, sentCount, setSentCount, queueDir, safe, type QueueEntry } from "../queue.ts";
 
@@ -66,10 +66,11 @@ function messagesForEntry(
 ): PeerMessage[] {
   const peer = entry.role === "user" ? userPeer : aiPeer;
   const body = entry.role === "tool" ? `[tool] ${entry.text}` : entry.text;
+  const metadata = { ...(entry.role === "tool" && { type: "tool" }), ...entry.metadata };
   return chunkText(body).map((piece) =>
     peer.message(piece, {
       createdAt: entry.at,
-      ...(entry.role === "tool" ? { metadata: { type: "tool" } } : {}),
+      ...(Object.keys(metadata).length ? { metadata } : {}),
     }),
   );
 }
@@ -119,7 +120,7 @@ export async function flush(input: FlushInput): Promise<string> {
 
 // Consume the same resolved destination used at capture time, even if the
 // project configuration changes during an upload or an import overrides it.
-export async function drain(config: Config, cwd: string, id?: string): Promise<boolean> {
+export async function drain(config: Config, cwd: string, id?: string, client: ClientContext = {}): Promise<boolean> {
   if (!config.enabled || !config.saveMessages) return false;
   const name = sessionName(config, cwd, id);
   const key = memoryKey(config, cwd, id);
@@ -130,7 +131,7 @@ export async function drain(config: Config, cwd: string, id?: string): Promise<b
     const start = sentCount(key);
     if (all.length - start <= 0) return true;
 
-    const { session, userPeer, aiPeer } = await getSession(config, name, cwd, key);
+    const { session, userPeer, aiPeer } = await getSession(config, name, cwd, key, client);
     let batch: PeerMessage[] = [];
 
     // Drain pending entries in order, flushing only at entry boundaries so the

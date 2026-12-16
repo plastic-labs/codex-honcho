@@ -1,4 +1,5 @@
 import { HOOK_VERBS, type HookVerb } from "./connectors/codex.ts";
+import type { HookResult } from "./hooks/output.ts";
 
 // Verbs that aren't Codex events — invoked internally or for manual draining.
 export const INTERNAL_VERBS = ["flush"] as const;
@@ -14,7 +15,7 @@ export function isVerb(value: string): value is Verb {
 
 // Route a hook verb to its handler. Every handler is best-effort: any failure
 // resolves to an empty string so a hook never blocks or breaks a Codex turn.
-export async function dispatch(verb: Verb, stdinText: string): Promise<string> {
+export async function dispatch(verb: Verb, stdinText: string): Promise<HookResult> {
   let input: Record<string, unknown> = {};
   try {
     input = JSON.parse(stdinText || "{}");
