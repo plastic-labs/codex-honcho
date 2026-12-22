@@ -139,21 +139,53 @@ test("keeps a user block whose own heading merely ends in 'instructions'", () =>
   expect(readRollout(path)).toHaveLength(1);
 });
 
-// Rollouts recorded from real Codex runs that spawned a sub-agent.
-const fixture = (name: string) => fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url));
+// The lines the parser reads, in the shape Codex 0.154.0 and 0.177.4 record them.
+const said = (role: "user" | "assistant", text: string) => ({
+  type: "response_item",
+  payload: { type: "message", role, content: [{ type: role === "user" ? "input_text" : "output_text", text }] },
+});
+const sessionMeta = (id: string, extra: object = {}) => ({
+  type: "session_meta",
+  payload: { id, cwd: "/w", source: "exec", thread_source: "user", ...extra },
+});
+const spawnedBy = (parent: string) => ({
+  parent_thread_id: parent,
+  source: { subagent: { thread_spawn: { parent_thread_id: parent, depth: 1 } } },
+  thread_source: "subagent",
+});
+const ENVIRONMENT = said("user", "<environment_context>\n  <cwd>/w</cwd>\n</environment_context>");
 
-test("a sub-agent's turns carry subagent and the parent session id (Codex 0.177.4)", () => {
-  const turns = readRollout(fixture("codex-0.177.4-subagent-rollout.jsonl"));
-  // The hand-off is an encrypted agent_message, never a user turn.
+test("a sub-agent's turns carry subagent and the parent session id", () => {
+  const path = writeRollout([
+    sessionMeta("child", spawnedBy("parent")),
+    ENVIRONMENT,
+    // The hand-off is an encrypted agent_message, never a user turn.
+    {
+      type: "response_item",
+      payload: { type: "agent_message", content: [{ type: "input_text", text: "Message Type: NEW_TASK" }, { type: "encrypted_content" }] },
+    },
+    said("assistant", "391"),
+  ]);
+  const turns = readRollout(path);
   expect(turns.map((t) => [t.role, t.text])).toEqual([["assistant", "391"]]);
-  expect(turns[0].metadata).toEqual({ subagent: true, parent_session_id: "01a27a20-d3bd-7f00-b9db-4cb86ae0af82" });
+  expect(turns[0].metadata).toEqual({ subagent: true, parent_session_id: "parent" });
 });
 
-test("a forked sub-agent skips the parent history it inherited (Codex 0.177.4)", () => {
-  const { id, turns } = parseRollout(fixture("codex-0.177.4-forked-subagent-rollout.jsonl"));
-  expect(id).toBe("01a27a1f-b864-7b22-b170-ee40445471ce");
+test("a forked sub-agent skips the parent history it inherited", () => {
+  const path = writeRollout([
+    sessionMeta("child", { ...spawnedBy("parent"), forked_from_id: "parent" }),
+    sessionMeta("parent"),
+    ENVIRONMENT,
+    said("user", "Start one sub-agent to compute 17*23."),
+    said("assistant", "I'll hand this to a sub-agent."),
+    // The first event with the child's own thread id ends the inherited history.
+    { type: "event_msg", payload: { type: "thread_settings_applied", thread_id: "child" } },
+    said("assistant", "391"),
+  ]);
+  const { id, turns } = parseRollout(path);
+  expect(id).toBe("child");
   expect(turns.map((t) => [t.role, t.text])).toEqual([["assistant", "391"]]);
-  expect(turns[0].metadata).toEqual({ subagent: true, parent_session_id: "01a27a1f-aa74-7b02-8bcf-4d76235000e2" });
+  expect(turns[0].metadata).toEqual({ subagent: true, parent_session_id: "parent" });
 });
 
 test("a forked sub-agent with no sign of its own turns keeps everything", () => {
@@ -165,16 +197,14 @@ test("a forked sub-agent with no sign of its own turns keeps everything", () => 
   expect(readRollout(path).map((t) => t.text)).toEqual(["hi"]);
 });
 
-test("Codex 0.154.0 records a sub-agent the same way", () => {
-  const path = fixture("codex-0.154.0-subagent-rollout.jsonl");
-  const turns = readRollout(path);
-  expect(turns.map((t) => [t.role, t.text])).toEqual([["assistant", "221"]]);
-  expect(turns[0].metadata).toEqual({ subagent: true, parent_session_id: "01a27a28-43b2-7a80-a1e9-ee1e4473d832" });
-});
-
 test("the parent session's turns carry no sub-agent metadata", () => {
-  const turns = readRollout(fixture("codex-0.177.4-parent-rollout.jsonl"));
-  expect(turns).toHaveLength(3);
+  const path = writeRollout([
+    sessionMeta("parent"),
+    said("user", "Start one sub-agent to compute 17*23."),
+    said("assistant", "391"),
+  ]);
+  const turns = readRollout(path);
+  expect(turns).toHaveLength(2);
   for (const t of turns) expect(t.metadata).toBeUndefined();
 });
 
