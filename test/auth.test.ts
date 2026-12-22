@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { CLI_ONLY_MESSAGE, loadConfig, refreshCredential, resolveProject, SignInExpired } from "../src/config.ts";
-import { describeCredential, expiredSignInNotice, FALLBACK_CLIENT_ID, login, logout, OAUTH_CLIENT_ID } from "../src/auth.ts";
+import { canSignIn, describeCredential, expiredSignInNotice, FALLBACK_CLIENT_ID, login, logout, OAUTH_CLIENT_ID } from "../src/auth.ts";
 
 const ENV_KEYS = ["HONCHO_API_KEY", "HONCHO_CONFIG_DIR", "HONCHO_CONFIG_PATH", "HONCHO_BASE_URL"];
 const saved: Record<string, string | undefined> = {};
@@ -138,4 +138,14 @@ test("login refuses a self-hosted endpoint", async () => {
   write({ hosts: { codex: { apiKey: "k", baseUrl: "http://localhost:8000", schemaVersion: 2 } } });
   await expect(login({ log: () => {} })).rejects.toThrow("Sign-in is for Honcho cloud");
   expect(calls).toEqual([]);
+});
+
+test("login and canSignIn refuse a self-hosted file even when HONCHO_BASE_URL names the cloud", async () => {
+  write({ hosts: { codex: { apiKey: "hch-local", baseUrl: "http://localhost:8000", schemaVersion: 2 } } });
+  const before = readFileSync(path, "utf-8");
+  process.env.HONCHO_BASE_URL = "https://api.honcho.dev";
+  expect(canSignIn()).toBe(false);
+  await expect(login({ log: () => {} })).rejects.toThrow("this config points at http://localhost:8000");
+  expect(calls).toEqual([]);
+  expect(readFileSync(path, "utf-8")).toBe(before); // the self-hosted key stays
 });

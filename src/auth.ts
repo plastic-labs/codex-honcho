@@ -27,7 +27,19 @@ function globalFile(): Record<string, any> {
 
 function globalBaseUrl(file = globalFile()): string {
   const env = process.env.HONCHO_BASE_URL;
-  return env ? apiOrigin(env) : (settings(file).baseUrl ?? DEFAULT_BASE_URL);
+  return env ? apiOrigin(env) : savedBaseUrl(file);
+}
+
+function savedBaseUrl(file = globalFile()): string {
+  return settings(file).baseUrl ?? DEFAULT_BASE_URL;
+}
+
+// The server sign-in would serve. Signing in drops the block's apiKey and baseUrl,
+// so the server saved in the file must be the cloud too, whatever HONCHO_BASE_URL says.
+function signInServer(): string {
+  const file = globalFile();
+  const saved = savedBaseUrl(file);
+  return isCloud(saved) ? globalBaseUrl(file) : saved;
 }
 
 // The grant keeps the client that issued it, and refresh uses that one.
@@ -50,7 +62,7 @@ export interface LoginIO {
 
 // Device sign-in to Honcho cloud, saved to hosts.codex.oauth.
 export async function login(io: LoginIO): Promise<OAuthTokens> {
-  const baseUrl = globalBaseUrl();
+  const baseUrl = signInServer();
   if (!isCloud(baseUrl)) {
     throw new Error(
       `Sign-in is for Honcho cloud, and this config points at ${baseUrl}. ` +
@@ -76,7 +88,7 @@ export async function logout(): Promise<boolean> {
 }
 
 export function canSignIn(): boolean {
-  return isCloud(globalBaseUrl());
+  return isCloud(signInServer());
 }
 
 export type CredentialState = Credential | { source: "project" };

@@ -34,10 +34,11 @@ export async function recall(input: RecallInput): Promise<HookResult> {
   }
 }
 
-async function recallContext(input: RecallInput): Promise<string> {
+async function recallContext(input: RecallInput): Promise<HookResult> {
   const cwd = input.cwd || process.cwd();
-  const { config, local, notice, disabled, warnings } = resolveProject(cwd);
-  if (!config) return local && notice && !disabled ? notice : "";
+  const { config, notice, disabled, warnings } = resolveProject(cwd);
+  // No credential: tell the user, not the model. A disabled project stays quiet.
+  if (!config) return notice && !disabled ? { systemMessage: notice } : "";
   if (!config.enabled) return "";
 
   const name = sessionName(config, cwd, input.session_id);
