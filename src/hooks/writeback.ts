@@ -13,6 +13,7 @@ interface WritebackInput {
   cwd?: string;
   transcript_path?: string;
   model?: string;
+  hook_event_name?: string;
 }
 
 // A cursor written before per-block filtering counts turns under the old
@@ -75,12 +76,14 @@ export async function writeback(input: WritebackInput): Promise<HookResult> {
     else capture(key, path);
   }
   let notice: string | null = null;
+  // A one-time notice at session end would reach nobody: leave it for the next turn.
+  const ending = input.hook_event_name === "SessionEnd";
   try {
     const sent = await drain(config, cwd, id, { model: input.model, hostVersion: codexVersion(path) });
-    if (sent) notice = pauseNotice(key);
+    if (sent && !ending) notice = pauseNotice(key);
   } catch (e) {
     const reason = outOfCredits(e);
-    if (reason) notice = pauseNotice(key, reason);
+    if (reason) notice = ending ? null : pauseNotice(key, reason);
     else if (e instanceof SignInExpired) notice = expiredSignInNotice(e.credential);
     else throw e;
   }
