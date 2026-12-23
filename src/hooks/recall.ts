@@ -1,5 +1,7 @@
-import { resolveProject, sessionName, memoryKey, honchoSessionUrl } from "../config.ts";
+import { codexVersion, resolveProject, sessionName, memoryKey, honchoSessionUrl, SignInExpired } from "../config.ts";
+import { expiredSignInNotice } from "../auth.ts";
 import { getSession, clientFor, renderContext } from "../memory.ts";
+import type { HookResult } from "./output.ts";
 import { withTranscriptLock } from "../cursor.ts";
 import { markLive } from "./writeback.ts";
 import { readContext, writeContext, isStale, markInjected } from "../cache.ts";
@@ -8,6 +10,7 @@ interface RecallInput {
   cwd?: string;
   session_id?: string;
   transcript_path?: string;
+  model?: string;
 }
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
@@ -21,10 +24,21 @@ const TOOL_HINT =
 
 // SessionStart: materialize the session and surface a lean snapshot of what we
 // know, plus a nudge to use the MCP tools for anything deeper.
-export async function recall(input: RecallInput): Promise<string> {
+export async function recall(input: RecallInput): Promise<HookResult> {
+  try {
+    return await recallContext(input);
+  } catch (e) {
+    if (!(e instanceof SignInExpired)) throw e;
+    const notice = expiredSignInNotice(e.credential);
+    return notice ? { systemMessage: notice } : "";
+  }
+}
+
+async function recallContext(input: RecallInput): Promise<HookResult> {
   const cwd = input.cwd || process.cwd();
-  const { config, local, notice, disabled, warnings } = resolveProject(cwd);
-  if (!config) return local && notice && !disabled ? notice : "";
+  const { config, notice, disabled, warnings } = resolveProject(cwd);
+  // No credential: tell the user, not the model. A disabled project stays quiet.
+  if (!config) return notice && !disabled ? { systemMessage: notice } : "";
   if (!config.enabled) return "";
 
   const name = sessionName(config, cwd, input.session_id);
@@ -32,9 +46,10 @@ export async function recall(input: RecallInput): Promise<string> {
 
   const id = input.session_id;
   if (id && config.saveMessages) await withTranscriptLock(id, () => markLive(config, id, key, input.transcript_path));
+  const client = { model: input.model, hostVersion: codexVersion(input.transcript_path) };
   const userPeer = config.saveMessages
-    ? (await getSession(config, name, cwd, key)).userPeer
-    : await (await clientFor(config)).peer(config.peerName);
+    ? (await getSession(config, name, cwd, key, client)).userPeer
+    : await (await clientFor(config, 8000, client)).peer(config.peerName);
 
   let ctx = !isStale(key, CACHE_TTL_MS) ? readContext(key) : null;
   if (!ctx) {

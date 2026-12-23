@@ -12,18 +12,14 @@ import {
 } from "../src/connectors/codex.ts";
 import { installMcpServer, removeMcpServer, type McpCommand } from "../src/connectors/mcp.ts";
 import { installSkill, removeSkill, hasSkill } from "../src/connectors/skill.ts";
-import { resolveProject } from "../src/config.ts";
+import { codexCredential, resolveProject, type Project } from "../src/config.ts";
 import { status, setSetting, setup } from "../src/status.ts";
 import { importRollouts } from "../src/import.ts";
 import { runMcpServer } from "../src/mcp.ts";
+import { canSignIn, describeCredential, login, logout, type CredentialState } from "../src/auth.ts";
+import { hookPayload } from "../src/hooks/output.ts";
 
 const command = process.argv[2] ?? "";
-
-// Verbs whose output is injected as model-only context (not shown to the user).
-const INJECT_EVENT: Record<string, string> = {
-  recall: "SessionStart",
-  prompt: "UserPromptSubmit",
-};
 
 // Read all of stdin (the hook payload Codex pipes in). Node-compatible so the
 // bundled build runs under plain `node`; returns "" for an interactive TTY so a
@@ -40,13 +36,8 @@ async function runHook(verb: string): Promise<void> {
   if (!isVerb(verb)) return;
 
   try {
-    const out = await dispatch(verb, stdin);
-    if (!out) return;
-    const event = INJECT_EVENT[verb];
-    const payload = event
-      ? JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: out } })
-      : out;
-    process.stdout.write(payload + "\n");
+    const payload = hookPayload(verb, await dispatch(verb, stdin));
+    if (payload) process.stdout.write(payload + "\n");
   } catch {
     // Never surface a hook failure to Codex.
   }
@@ -96,14 +87,48 @@ function stableEntry(): string {
 const cwd = process.cwd();
 const print = (value: unknown) => console.log(JSON.stringify(value, null, 2));
 
+async function credentialLine(project: Project): Promise<string | undefined> {
+  const config = project.config;
+  if (!config) return undefined;
+  const cred: CredentialState | null =
+    config.auth === "oauth"
+      ? await codexCredential(config.baseUrl)
+      : config.auth === "project"
+        ? { source: "project" }
+        : { token: config.apiKey, source: config.auth ?? "apiKey" };
+  return cred ? `credential: ${describeCredential(cred)}` : undefined;
+}
+
+function ask(question: string): Promise<string> {
+  return new Promise((resolve) => {
+    process.stdout.write(question);
+    process.stdin.setEncoding("utf8");
+    process.stdin.once("data", (d) => {
+      process.stdin.pause();
+      resolve(String(d).trim());
+    });
+  });
+}
+
+async function runLogin(): Promise<boolean> {
+  try {
+    await login({ log: (line) => console.log(line) });
+    return true;
+  } catch (e) {
+    console.error(`Sign-in failed: ${(e as Error).message}`);
+    return false;
+  }
+}
+
 async function main() {
   switch (command) {
     case "install": {
       // Stage the bundle to a stable home BEFORE installing the skill, while
       // process.argv[1] still points at the original (npx) dist with its assets.
       const entry = stableEntry();
+      const flags = process.argv.slice(3);
       // --no-mcp leaves config.toml alone: no server is registered or removed.
-      if (process.argv.slice(3).includes("--no-mcp")) {
+      if (flags.includes("--no-mcp")) {
         console.log("Skipped MCP registration — --no-mcp was given.");
       } else {
         installMcpServer(mcpInvoke(entry));
@@ -113,12 +138,27 @@ async function main() {
       console.log(`Installed Codex hooks → ${DEFAULT_HOOKS_PATH}`);
       console.log(`Enabled [features].hooks → ${DEFAULT_CONFIG_PATH}`);
       console.log(`Installed memory skill → ${installSkill()}`);
-      const { local, notice, warnings } = resolveProject(cwd);
+      let project = resolveProject(cwd);
+      const tty = process.stdin.isTTY && process.stdout.isTTY;
+      if (!project.config && !project.local && !project.invalid && tty && canSignIn() && !flags.includes("--no-login")) {
+        if (project.notice) console.log(project.notice);
+        const yes = !/^n/i.test(await ask("Sign in to Honcho now? [Y/n] "));
+        project = yes && (await runLogin()) ? resolveProject(cwd) : { ...project, notice: undefined };
+      }
+      const { local, notice, warnings } = project;
       if (local) console.log(`Project settings in ${local.path} override global defaults.`);
       if (notice) console.log(notice);
       for (const warning of warnings ?? []) console.log(warning);
+      const line = await credentialLine(project);
+      if (line) console.log(line);
       break;
     }
+    case "login":
+      if (!(await runLogin())) process.exitCode = 1;
+      break;
+    case "logout":
+      console.log((await logout()) ? "Signed out of Honcho for Codex." : "Not signed in.");
+      break;
     case "remove":
     case "uninstall": {
       const hooksGone = removeCodexHooks();
@@ -138,9 +178,12 @@ async function main() {
     case "status": {
       console.log(hasCodexHooks() ? "codex-honcho hooks: installed" : "codex-honcho hooks: not installed");
       console.log(hasSkill() ? "memory skill: installed" : "memory skill: not installed");
-      const info = status(cwd);
+      const project = resolveProject(cwd);
+      const info = status(cwd, undefined, project);
       if (info.localConfig) console.log(`repo-local config: ${info.localConfig}`);
       if (info.notice) console.log(info.notice);
+      const line = await credentialLine(project);
+      if (line) console.log(line);
       for (const warning of info.warnings) console.log(warning);
       if (info.current) {
         const c = info.current;
@@ -178,7 +221,7 @@ async function main() {
       if (isVerb(command)) await runHook(command);
       else
         console.log(
-          "codex-honcho install [--no-mcp] | status | config | set FIELD VALUE [--yes] | setup (key via stdin) | import [--days N] [--workspace NAME] [--yes] | remove",
+          "codex-honcho install [--no-mcp] [--no-login] | login | logout | status | config | set FIELD VALUE [--yes] | setup (key via stdin) | import [--days N] [--workspace NAME] [--yes] | remove",
         );
   }
 }

@@ -6,10 +6,13 @@ import {
   DEFAULT_BASE_URL,
   pickCredential,
   ensureFreshCredential,
+  telemetryHeaders,
   updateConfigFile,
+  type Credential,
   type CredentialSource,
 } from "@honcho-ai/harness-plugin-core";
 import { apiOrigin, codexLegacy, HOST, record, settings, stringValue, type SessionStrategy } from "./settings.ts";
+import { PLUGIN_VERSION } from "./version.ts";
 
 export { findNearestGitRoot } from "./git.ts";
 export { memoryKey, sessionName } from "./session.ts";
@@ -151,7 +154,11 @@ export function resolveProject(cwd = process.cwd()): Project {
       else
         state.notice = !same
           ? `Add an apiKey for ${baseUrl} to ${path}. Global credentials stay on ${globalUrl}.`
-          : `No Honcho credential for ${baseUrl}. Run codex-honcho setup or configure ${configPath()}.`;
+          : baseUrl === DEFAULT_BASE_URL
+            ? hasCliOnlySignIn(file)
+              ? CLI_ONLY_MESSAGE
+              : `No Honcho credential for Codex: ${LOGIN_HINT}, or pipe an API key to codex-honcho setup.`
+            : `No Honcho credential for ${baseUrl}. Run codex-honcho setup or configure ${configPath()}.`;
       return state;
     }
     const config: Config = {
@@ -212,6 +219,10 @@ export async function saveConfig(patch: {
     const block = record(hosts[HOST]);
     // Migrate just Codex on an explicit edit. Never persist env or local values.
     const next: Record<string, unknown> = { ...block, ...current, ...patch, schemaVersion: 2 };
+    // Under globalOverride, 0.1.x ignored the block's own workspace and aiPeer.
+    if (file.globalOverride === true && !(Number(block.schemaVersion) >= 2))
+      for (const key of ["workspace", "aiPeer"] as const)
+        if (current[key] === undefined && patch[key] === undefined) delete next[key];
     if (patch.baseUrl && patch.baseUrl !== (current.baseUrl ?? DEFAULT_BASE_URL)) {
       delete next.dashboardUrl;
       if (!patch.apiKey) delete next.apiKey;
@@ -226,27 +237,69 @@ export async function saveConfig(patch: {
   return path;
 }
 
-export function honchoClientOptions(config: Config) {
+export const LOGIN_HINT = "run `codex-honcho login`";
+export const CLI_ONLY_MESSAGE =
+  "Honcho CLI is signed in through your browser. Codex needs its own sign-in: run `codex-honcho login`.";
+
+// The honcho CLI's own browser sign-in, which Codex does not use.
+export function hasCliOnlySignIn(file: Record<string, any>): boolean {
+  const grant = (v: unknown) => typeof record(v).accessToken === "string" && record(v).accessToken !== "";
+  return grant(file.oauth) || grant(record(record(file.hosts)["honcho-cli"]).oauth);
+}
+
+export interface ClientContext {
+  model?: string;
+  hostVersion?: string;
+}
+
+export function honchoClientOptions(config: Config, ctx: ClientContext = {}) {
   return {
     apiKey: config.apiKey,
     baseURL: config.baseUrl,
     workspaceId: config.workspace,
     timeout: 8000,
     maxRetries: 1,
+    defaultHeaders: telemetryHeaders({
+      host: HOST,
+      hostVersion: ctx.hostVersion,
+      plugin: "codex-honcho",
+      pluginVersion: PLUGIN_VERSION,
+      model: ctx.model,
+    }),
   };
+}
+
+// Codex's version, from the rollout's session_meta.
+export function codexVersion(transcriptPath?: string): string | undefined {
+  if (!transcriptPath) return undefined;
+  try {
+    const first = readFileSync(transcriptPath, "utf-8").split("\n", 1)[0];
+    return stringValue(JSON.parse(first)?.payload?.cli_version);
+  } catch {
+    return undefined;
+  }
+}
+
+// Rejected by the server, or expired with no refresh token. A failed refresh is not dead.
+export function signInDead(cred: Credential): boolean {
+  return cred.source === "oauth" && (!!cred.reauthRequired || (!!cred.expired && !cred.error));
+}
+
+export class SignInExpired extends Error {
+  constructor(readonly credential: Credential) {
+    super(`Your Codex sign-in has expired: ${LOGIN_HINT}.`);
+  }
+}
+
+export async function codexCredential(baseUrl: string): Promise<Credential | null> {
+  return ensureFreshCredential({ path: configPath(), host: HOST, baseUrl, legacy: codexLegacy, env: {} });
 }
 
 export async function refreshCredential(config: Config): Promise<void> {
   if (config.auth !== "oauth") return;
-  const fresh = await ensureFreshCredential({
-    path: configPath(),
-    host: HOST,
-    baseUrl: config.baseUrl,
-    legacy: codexLegacy,
-    env: {},
-  });
-  if (fresh?.source !== "oauth" || fresh.expired || fresh.reauthRequired)
-    throw new Error("Renew the Codex Honcho sign-in.");
+  const fresh = await codexCredential(config.baseUrl);
+  if (fresh?.source !== "oauth") throw new Error("Renew the Codex Honcho sign-in.");
+  if (signInDead(fresh)) throw new SignInExpired(fresh);
   config.apiKey = fresh.token;
 }
 

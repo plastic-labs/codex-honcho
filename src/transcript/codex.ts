@@ -12,6 +12,7 @@ export interface Turn {
   role: Role;
   text: string;
   at?: string;
+  metadata?: Record<string, unknown>;
 }
 
 interface ContentBlock {
@@ -28,6 +29,8 @@ interface RolloutEvent {
     content?: string | ContentBlock[];
     cwd?: string;
     id?: string;
+    thread_id?: string;
+    [key: string]: unknown;
   };
 }
 
@@ -126,29 +129,51 @@ export function migrateLegacyCursor(path: string, legacyCount: number): number {
   return current;
 }
 
+const obj = (v: unknown): Record<string, any> => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
+
+// Codex marks a sub-agent's rollout in its first session_meta.
+export function subagentLabels(meta: Record<string, any>): Record<string, unknown> | undefined {
+  const spawn = obj(obj(meta.source).subagent);
+  if (meta.thread_source !== "subagent" && !Object.keys(spawn).length) return undefined;
+  const parent = [obj(spawn.thread_spawn).parent_thread_id, meta.parent_thread_id].find(
+    (v): v is string => typeof v === "string" && v !== "",
+  );
+  return { subagent: true, ...(parent && { parent_session_id: parent }) };
+}
+
 // Read the full conversation, in order, dropping tool/reasoning/system noise.
 export function parseRollout(path: string) {
   let id: string | undefined;
   let cwd: string | undefined;
+  let labels: Record<string, unknown> | undefined;
+  let forked = false;
+  // A forked sub-agent copies in the parent's history, which the parent already saved.
+  let inherited: Turn[] | null = null;
   const turns: Turn[] = [];
   for (const event of events(path)) {
-    if (event.type === "session_meta" && !id) {
-      const meta = event.payload;
-      if (typeof meta?.id === "string" && typeof meta.cwd === "string") {
-        id = meta.id;
-        cwd = meta.cwd;
-      }
-    }
-    if (event.type !== "response_item") continue;
     const payload = event.payload;
+    if (event.type === "session_meta" && !id) {
+      if (typeof payload?.id === "string" && typeof payload.cwd === "string") {
+        id = payload.id;
+        cwd = payload.cwd;
+        labels = subagentLabels(payload);
+        forked = !!labels && typeof payload.forked_from_id === "string";
+      }
+    } else if (event.type === "session_meta" && forked && !inherited && payload?.id !== id) {
+      inherited = [];
+    }
+    if (inherited && event.type === "event_msg" && payload?.thread_id === id) inherited = null;
+    if (event.type !== "response_item") continue;
     if (!payload || payload.type !== "message") continue;
     if (payload.role !== "user" && payload.role !== "assistant") continue;
 
     const text = collectText(payload.content, payload.role === "user");
     if (!text) continue;
 
-    turns.push({ role: payload.role, text, at: event.timestamp });
+    (inherited ?? turns).push({ role: payload.role, text, at: event.timestamp, ...(labels && { metadata: { ...labels } }) });
   }
+  // No sign of where the sub-agent's own turns begin: keep everything.
+  if (inherited) turns.push(...inherited);
   return { id, cwd, turns };
 }
 

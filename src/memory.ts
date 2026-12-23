@@ -1,20 +1,20 @@
 import { Honcho } from "@honcho-ai/sdk";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { honchoClientOptions, refreshCredential, type Config } from "./config.ts";
+import { honchoClientOptions, refreshCredential, type ClientContext, type Config } from "./config.ts";
 import { sessionScopes } from "./session.ts";
 import { stateDir } from "./state.ts";
 
-export async function clientFor(config: Config, timeout = 8000) {
+export async function clientFor(config: Config, timeout = 8000, ctx: ClientContext = {}) {
   await refreshCredential(config);
-  return new Honcho({ ...honchoClientOptions(config), timeout });
+  return new Honcho({ ...honchoClientOptions(config, ctx), timeout });
 }
 
 // SessionStart can be skipped, or a chat can change its destination before
 // Stop. Check membership on first use of each route. Reattaching an existing
 // scope schedules an expensive backfill of the shared session's history.
-export async function getSession(config: Config, name: string, cwd: string, key: string) {
-  const honcho = await clientFor(config);
+export async function getSession(config: Config, name: string, cwd: string, key: string, ctx: ClientContext = {}) {
+  const honcho = await clientFor(config, 8000, ctx);
   const scopes = sessionScopes(config, cwd);
   const dir = stateDir("joined");
   const marker = join(dir, key);

@@ -1,0 +1,413 @@
+{
+  "recordedWith": "@honcho-ai/codex-honcho@0.1.1 (npm), src/config.ts loadConfig()",
+  "cases": [
+    {
+      "name": "root apiKey only",
+      "file": {
+        "apiKey": "hch-root"
+      },
+      "env": {},
+      "expect": {
+        "apiKey": "hch-root",
+        "baseURL": "https://api.honcho.dev/v3",
+        "peerName": "osuser",
+        "workspace": "codex",
+        "aiPeer": "codex",
+        "injectPerPrompt": false,
+        "sessionStrategy": "per-directory",
+        "saveMessages": true,
+        "enabled": true,
+        "sessions": null
+      }
+    },
+    {
+      "name": "root apiKey and peerName, codex block workspace",
+      "file": {
+        "apiKey": "hch-root",
+        "peerName": "alice",
+        "hosts": {
+          "codex": {
+            "workspace": "codex-ws"
+          }
+        }
+      },
+      "env": {},
+      "expect": {
+        "apiKey": "hch-root",
+        "baseURL": "https://api.honcho.dev/v3",
+        "peerName": "alice",
+        "workspace": "codex-ws",
+        "aiPeer": "codex",
+        "injectPerPrompt": false,
+        "sessionStrategy": "per-directory",
+        "saveMessages": true,
+        "enabled": true,
+        "sessions": null
+      }
+    },
+    {
+      "name": "hosts.codex.apiKey wins over root",
+      "file": {
+        "apiKey": "hch-root",
+        "peerName": "alice",
+        "hosts": {
+          "codex": {
+            "apiKey": "hch-codex",
+            "aiPeer": "my-codex"
+          }
+        }
+      },
+      "env": {},
+      "expect": {
+        "apiKey": "hch-codex",
+        "baseURL": "https://api.honcho.dev/v3",
+        "peerName": "alice",
+        "workspace": "codex",
+        "aiPeer": "my-codex",
+        "injectPerPrompt": false,
+        "sessionStrategy": "per-directory",
+        "saveMessages": true,
+        "enabled": true,
+        "sessions": null
+      }
+    },
+    {
+      "name": "HONCHO_API_KEY env with no key on file",
+      "file": {
+        "peerName": "alice"
+      },
+      "env": {
+        "HONCHO_API_KEY": "hch-env"
+      },
+      "expect": {
+        "apiKey": "hch-env",
+        "baseURL": "https://api.honcho.dev/v3",
+        "peerName": "alice",
+        "workspace": "codex",
+        "aiPeer": "codex",
+        "injectPerPrompt": false,
+        "sessionStrategy": "per-directory",
+        "saveMessages": true,
+        "enabled": true,
+        "sessions": null
+      }
+    },
+    {
+      "name": "HONCHO_API_KEY env over file keys",
+      "file": {
+        "apiKey": "hch-root",
+        "hosts": {
+          "codex": {
+            "apiKey": "hch-codex"
+          }
+        }
+      },
+      "env": {
+        "HONCHO_API_KEY": "hch-env"
+      },
+      "expect": {
+        "apiKey": "hch-env",
+        "baseURL": "https://api.honcho.dev/v3",
+        "peerName": "osuser",
+        "workspace": "codex",
+        "aiPeer": "codex",
+        "injectPerPrompt": false,
+        "sessionStrategy": "per-directory",
+        "saveMessages": true,
+        "enabled": true,
+        "sessions": null
+      }
+    },
+    {
+      "name": "self-hosted root endpoint.baseUrl",
+      "file": {
+        "apiKey": "hch-local",
+        "peerName": "alice",
+        "endpoint": {
+          "baseUrl": "http://127.0.0.1:8123"
+        }
+      },
+      "env": {},
+      "expect": {
+        "apiKey": "hch-local",
+        "baseURL": "http://127.0.0.1:8123/v3",
+        "peerName": "alice",
+        "workspace": "codex",
+        "aiPeer": "codex",
+        "injectPerPrompt": false,
+        "sessionStrategy": "per-directory",
+        "saveMessages": true,
+        "enabled": true,
+        "sessions": null
+      }
+    },
+    {
+      "name": "self-hosted endpoint.baseUrl with /v3 in hosts.codex",
+      "file": {
+        "apiKey": "hch-local",
+        "hosts": {
+          "codex": {
+            "endpoint": {
+              "baseUrl": "https://honcho.internal.example/v3"
+            }
+          }
+        }
+      },
+      "env": {},
+      "expect": {
+        "apiKey": "hch-local",
+        "baseURL": "https://honcho.internal.example/v3",
+        "peerName": "osuser",
+        "workspace": "codex",
+        "aiPeer": "codex",
+        "injectPerPrompt": false,
+        "sessionStrategy": "per-directory",
+        "saveMessages": true,
+        "enabled": true,
+        "sessions": null
+      }
+    },
+    {
+      "name": "environment local",
+      "file": {
+        "apiKey": "hch-local",
+        "endpoint": {
+          "environment": "local"
+        }
+      },
+      "env": {},
+      "expect": {
+        "apiKey": "hch-local",
+        "baseURL": "http://localhost:8000/v3",
+        "peerName": "osuser",
+        "workspace": "codex",
+        "aiPeer": "codex",
+        "injectPerPrompt": false,
+        "sessionStrategy": "per-directory",
+        "saveMessages": true,
+        "enabled": true,
+        "sessions": null
+      }
+    },
+    {
+      "name": "root workspace and aiPeer inherited",
+      "file": {
+        "apiKey": "k",
+        "workspace": "shared-ws",
+        "aiPeer": "shared-ai"
+      },
+      "env": {},
+      "expect": {
+        "apiKey": "k",
+        "baseURL": "https://api.honcho.dev/v3",
+        "peerName": "osuser",
+        "workspace": "shared-ws",
+        "aiPeer": "shared-ai",
+        "injectPerPrompt": false,
+        "sessionStrategy": "per-directory",
+        "saveMessages": true,
+        "enabled": true,
+        "sessions": null
+      }
+    },
+    {
+      "name": "globalOverride makes root win",
+      "file": {
+        "apiKey": "k",
+        "workspace": "root-ws",
+        "aiPeer": "root-ai",
+        "globalOverride": true,
+        "hosts": {
+          "codex": {
+            "workspace": "codex-ws",
+            "aiPeer": "codex-ai"
+          }
+        }
+      },
+      "env": {},
+      "expect": {
+        "apiKey": "k",
+        "baseURL": "https://api.honcho.dev/v3",
+        "peerName": "osuser",
+        "workspace": "root-ws",
+        "aiPeer": "root-ai",
+        "injectPerPrompt": false,
+        "sessionStrategy": "per-directory",
+        "saveMessages": true,
+        "enabled": true,
+        "sessions": null
+      }
+    },
+    {
+      "name": "globalOverride with no root workspace",
+      "file": {
+        "apiKey": "k",
+        "globalOverride": true,
+        "hosts": {
+          "codex": {
+            "workspace": "codex-ws"
+          }
+        }
+      },
+      "env": {},
+      "expect": {
+        "apiKey": "k",
+        "baseURL": "https://api.honcho.dev/v3",
+        "peerName": "osuser",
+        "workspace": "codex",
+        "aiPeer": "codex",
+        "injectPerPrompt": false,
+        "sessionStrategy": "per-directory",
+        "saveMessages": true,
+        "enabled": true,
+        "sessions": null
+      }
+    },
+    {
+      "name": "HONCHO_PEER_NAME used only without a file peerName",
+      "file": {
+        "apiKey": "k"
+      },
+      "env": {
+        "HONCHO_PEER_NAME": "env-peer"
+      },
+      "expect": {
+        "apiKey": "k",
+        "baseURL": "https://api.honcho.dev/v3",
+        "peerName": "env-peer",
+        "workspace": "codex",
+        "aiPeer": "codex",
+        "injectPerPrompt": false,
+        "sessionStrategy": "per-directory",
+        "saveMessages": true,
+        "enabled": true,
+        "sessions": null
+      }
+    },
+    {
+      "name": "codex-only keys at the root",
+      "file": {
+        "apiKey": "k",
+        "injectPerPrompt": true,
+        "sessionStrategy": "git-branch",
+        "saveMessages": false,
+        "sessions": {
+          "/repo": "pinned"
+        }
+      },
+      "env": {},
+      "expect": {
+        "apiKey": "k",
+        "baseURL": "https://api.honcho.dev/v3",
+        "peerName": "osuser",
+        "workspace": "codex",
+        "aiPeer": "codex",
+        "injectPerPrompt": true,
+        "sessionStrategy": "git-branch",
+        "saveMessages": false,
+        "enabled": true,
+        "sessions": {
+          "/repo": "pinned"
+        }
+      }
+    },
+    {
+      "name": "codex-only keys in hosts.codex over root",
+      "file": {
+        "apiKey": "k",
+        "sessionStrategy": "git-branch",
+        "hosts": {
+          "codex": {
+            "sessionStrategy": "chat-instance",
+            "injectPerPrompt": true
+          }
+        }
+      },
+      "env": {},
+      "expect": {
+        "apiKey": "k",
+        "baseURL": "https://api.honcho.dev/v3",
+        "peerName": "osuser",
+        "workspace": "codex",
+        "aiPeer": "codex",
+        "injectPerPrompt": true,
+        "sessionStrategy": "chat-instance",
+        "saveMessages": true,
+        "enabled": true,
+        "sessions": null
+      }
+    },
+    {
+      "name": "honcho CLI write: environmentUrl and top-level key",
+      "file": {
+        "apiKey": "hch-cli",
+        "environmentUrl": "http://localhost:8000",
+        "peerName": "alice"
+      },
+      "env": {},
+      "expect": {
+        "apiKey": "hch-cli",
+        "baseURL": "https://api.honcho.dev/v3",
+        "peerName": "alice",
+        "workspace": "codex",
+        "aiPeer": "codex",
+        "injectPerPrompt": false,
+        "sessionStrategy": "per-directory",
+        "saveMessages": true,
+        "enabled": true,
+        "sessions": null
+      }
+    },
+    {
+      "name": "honcho CLI browser sign-in only",
+      "file": {
+        "environmentUrl": "https://api.honcho.dev",
+        "oauth": {
+          "accessToken": "a",
+          "refreshToken": "r",
+          "accessExpiresAt": 1,
+          "clientId": "honcho-cli",
+          "scope": "write"
+        },
+        "peerName": "alice"
+      },
+      "env": {},
+      "expect": null
+    },
+    {
+      "name": "no file",
+      "file": null,
+      "env": {},
+      "expect": null
+    },
+    {
+      "name": "claude-honcho alongside",
+      "file": {
+        "apiKey": "hch-root",
+        "peerName": "alice",
+        "hosts": {
+          "claude_code": {
+            "workspace": "claude",
+            "apiKey": "hch-claude"
+          },
+          "codex": {
+            "workspace": "codex"
+          }
+        }
+      },
+      "env": {},
+      "expect": {
+        "apiKey": "hch-root",
+        "baseURL": "https://api.honcho.dev/v3",
+        "peerName": "alice",
+        "workspace": "codex",
+        "aiPeer": "codex",
+        "injectPerPrompt": false,
+        "sessionStrategy": "per-directory",
+        "saveMessages": true,
+        "enabled": true,
+        "sessions": null
+      }
+    }
+  ]
+}

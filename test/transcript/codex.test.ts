@@ -3,7 +3,8 @@ import { writeFileSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { readRollout, readRolloutCwd } from "../../src/transcript/codex.ts";
+import { parseRollout, readRollout, readRolloutCwd } from "../../src/transcript/codex.ts";
+import { codexVersion } from "../../src/config.ts";
 
 const FIXTURE = fileURLToPath(new URL("../fixtures/codex-rollout.jsonl", import.meta.url));
 
@@ -136,4 +137,88 @@ test("keeps a user block whose own heading merely ends in 'instructions'", () =>
     { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "# My instructions\n<INSTRUCTIONS>\nkeep me\n</INSTRUCTIONS>" }] } },
   ]);
   expect(readRollout(path)).toHaveLength(1);
+});
+
+// The lines the parser reads, in the shape Codex 0.154.0 and 0.177.4 record them.
+const said = (role: "user" | "assistant", text: string) => ({
+  type: "response_item",
+  payload: { type: "message", role, content: [{ type: role === "user" ? "input_text" : "output_text", text }] },
+});
+const sessionMeta = (id: string, extra: object = {}) => ({
+  type: "session_meta",
+  payload: { id, cwd: "/w", source: "exec", thread_source: "user", ...extra },
+});
+const spawnedBy = (parent: string) => ({
+  parent_thread_id: parent,
+  source: { subagent: { thread_spawn: { parent_thread_id: parent, depth: 1 } } },
+  thread_source: "subagent",
+});
+const ENVIRONMENT = said("user", "<environment_context>\n  <cwd>/w</cwd>\n</environment_context>");
+
+test("a sub-agent's turns carry subagent and the parent session id", () => {
+  const path = writeRollout([
+    sessionMeta("child", spawnedBy("parent")),
+    ENVIRONMENT,
+    // The hand-off is an encrypted agent_message, never a user turn.
+    {
+      type: "response_item",
+      payload: { type: "agent_message", content: [{ type: "input_text", text: "Message Type: NEW_TASK" }, { type: "encrypted_content" }] },
+    },
+    said("assistant", "391"),
+  ]);
+  const turns = readRollout(path);
+  expect(turns.map((t) => [t.role, t.text])).toEqual([["assistant", "391"]]);
+  expect(turns[0].metadata).toEqual({ subagent: true, parent_session_id: "parent" });
+});
+
+test("a forked sub-agent skips the parent history it inherited", () => {
+  const path = writeRollout([
+    sessionMeta("child", { ...spawnedBy("parent"), forked_from_id: "parent" }),
+    sessionMeta("parent"),
+    ENVIRONMENT,
+    said("user", "Start one sub-agent to compute 17*23."),
+    said("assistant", "I'll hand this to a sub-agent."),
+    // The first event with the child's own thread id ends the inherited history.
+    { type: "event_msg", payload: { type: "thread_settings_applied", thread_id: "child" } },
+    said("assistant", "391"),
+  ]);
+  const { id, turns } = parseRollout(path);
+  expect(id).toBe("child");
+  expect(turns.map((t) => [t.role, t.text])).toEqual([["assistant", "391"]]);
+  expect(turns[0].metadata).toEqual({ subagent: true, parent_session_id: "parent" });
+});
+
+test("a forked sub-agent with no sign of its own turns keeps everything", () => {
+  const path = writeRollout([
+    { type: "session_meta", payload: { id: "child", cwd: "/w", thread_source: "subagent", forked_from_id: "parent" } },
+    { type: "session_meta", payload: { id: "parent", cwd: "/w" } },
+    { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] } },
+  ]);
+  expect(readRollout(path).map((t) => t.text)).toEqual(["hi"]);
+});
+
+test("the parent session's turns carry no sub-agent metadata", () => {
+  const path = writeRollout([
+    sessionMeta("parent"),
+    said("user", "Start one sub-agent to compute 17*23."),
+    said("assistant", "391"),
+  ]);
+  const turns = readRollout(path);
+  expect(turns).toHaveLength(2);
+  for (const t of turns) expect(t.metadata).toBeUndefined();
+});
+
+test("a sub-agent whose parent is not recorded is still marked", () => {
+  const path = writeRollout([
+    { type: "session_meta", payload: { id: "child", cwd: "/w", thread_source: "subagent" } },
+    { type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "done" }] } },
+  ]);
+  expect(readRollout(path)[0].metadata).toEqual({ subagent: true });
+});
+
+test("the Codex version comes from the rollout's session_meta", () => {
+  const path = writeRollout([{ type: "session_meta", payload: { cli_version: "0.177.4" } }]);
+  expect(codexVersion(path)).toBe("0.177.4");
+  expect(codexVersion(join(path, "missing"))).toBeUndefined();
+  expect(codexVersion(undefined)).toBeUndefined();
 });

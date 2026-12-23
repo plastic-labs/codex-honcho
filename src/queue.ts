@@ -15,6 +15,7 @@ export interface QueueEntry {
   role: "user" | "assistant" | "tool";
   text: string;
   at?: string;
+  metadata?: Record<string, unknown>;
 }
 
 // Turn a memory key (which can contain "/", ":", ".", spaces from repo paths,
