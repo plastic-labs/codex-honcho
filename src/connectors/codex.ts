@@ -63,8 +63,9 @@ function hookGroupsFor(invoke: (verb: HookVerb) => string): Record<string, HookG
       },
     ],
     // Retry pending messages at normal shutdown, even after an interrupted turn.
+    // Codex caps SessionEnd hooks at 3s.
     SessionEnd: [
-      { hooks: [{ type: "command", command: invoke("writeback"), timeout: 30 }] },
+      { hooks: [{ type: "command", command: invoke("writeback"), timeout: 3 }] },
     ],
     // Flush the conversation before compaction discards it; the cursor keeps
     // this from duplicating what Stop already shipped.

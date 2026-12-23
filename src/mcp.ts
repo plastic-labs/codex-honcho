@@ -5,6 +5,7 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { resolveProject } from "./config.ts";
 import { clientFor } from "./memory.ts";
 import { status, setSetting, FIELDS } from "./status.ts";
+import { PLUGIN_VERSION } from "./version.ts";
 
 const scopeSchema = {
   description: "Limit recall to one or more named repository or machine scopes from get_config.",
@@ -192,7 +193,7 @@ function failure(error: unknown) {
 // .honcho/config.json and its project-specific endpoint/workspace.
 export async function runMcpServer(cwd: string = process.cwd()): Promise<void> {
   const server = new Server(
-    { name: "codex-honcho", version: "0.1.1" },
+    { name: "codex-honcho", version: PLUGIN_VERSION },
     {
       capabilities: { tools: {} },
       instructions:
