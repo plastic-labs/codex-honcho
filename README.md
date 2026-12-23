@@ -170,7 +170,7 @@ Use the optional `scope` argument on `chat` or `get_representation` to limit rec
 - `SessionStart` loads a short memory snapshot. Startup, resume, clear, compaction and fork are supported. `UserPromptSubmit` can reuse cached context when `injectPerPrompt` is enabled.
 - Messages from a Codex sub-agent's rollout carry `subagent: true` and `parent_session_id` in their metadata, on the same peers. A forked sub-agent's copy of its parent's history is not saved again. Codex does not run hooks in a sub-agent's thread, so these reach Honcho through `import`.
 - Requests send `X-Honcho-Host`, `X-Honcho-Plugin` and `X-Honcho-Agent-Model` headers with the Codex version, plugin version and model.
-- `PostToolUse` queues brief tool observations. Shell summaries omit arbitrary arguments. `Stop`, `PreCompact` and `SessionEnd` capture new conversation turns and flush pending messages inline. Honcho failures leave unsent entries queued for retry.
+- `Stop`, `PreCompact` and `SessionEnd` capture new conversation turns and flush pending messages inline. Honcho failures leave unsent entries queued for retry.
 - A single position per live transcript prevents replay across destination changes. Queue, context and membership records are isolated by API origin, workspace, peers, session and thread. If a hook omits the thread ID, the path of the project config keeps same-named projects separate. The local outbox retains message text under `~/.honcho/codex/queue`. Protect it like your transcripts.
 - On upgrade, existing cursor counts are reused. Old queues lack a verifiable destination and remain on disk without automatic forwarding. Drain any pending messages with the previous version before switching when possible.
 

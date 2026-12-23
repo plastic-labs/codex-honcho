@@ -33,10 +33,9 @@ export async function dispatch(verb: Verb, stdinText: string): Promise<HookResul
         const { prompt } = await import("./hooks/prompt.ts");
         return await prompt(input);
       }
-      case "observe": {
-        const { observe } = await import("./hooks/observe.ts");
-        return await observe(input);
-      }
+      // Tool calls are no longer saved; an old hooks.json may still call this until install runs again.
+      case "observe":
+        return "";
       case "writeback": {
         const { writeback } = await import("./hooks/writeback.ts");
         return await writeback(input);

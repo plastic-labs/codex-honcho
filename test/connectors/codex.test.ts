@@ -22,7 +22,7 @@ test("install writes our hook events", () => {
   const { hooks, config } = tmp();
   installCodexHooks({ hooksPath: hooks, configPath: config });
   const file = readJson(hooks);
-  expect(Object.keys(file.hooks).sort()).toEqual(["PostToolUse", "PreCompact", "SessionEnd", "SessionStart", "Stop", "UserPromptSubmit"]);
+  expect(Object.keys(file.hooks).sort()).toEqual(["PreCompact", "SessionEnd", "SessionStart", "Stop", "UserPromptSubmit"]);
   expect(file.hooks.Stop[0].hooks[0].command).toContain("writeback");
   expect(file.hooks.SessionStart[0].matcher).toBe("startup|resume|clear|compact|fork");
   // PreCompact reuses the writeback verb to flush before a context reset.

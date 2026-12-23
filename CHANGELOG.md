@@ -15,6 +15,7 @@
 
 ### Changed
 
+- Tool calls are no longer saved to Honcho. The `PostToolUse` hook queued a line for every tool call, often a third of everything stored, and the only way to stop it was to stop saving the conversation (#30). Re-running `install` removes the hook. claude-honcho 0.4.0 made the same change.
 - The Honcho MCP server runs locally (stdio) instead of the hosted `mcp.honcho.dev`, with the same settings and credential as the hooks. No API key is written to `config.toml`, and self-hosted servers get the tools too. Re-running `install` replaces a hosted entry left by an earlier install or by `honcho-cli install`.
 - Settings resolve through `@honcho-ai/harness-plugin-core`. Existing 0.1.x files keep working with the same key, server, peer and workspace. The first explicit edit (`set`, `setup` or `login`) moves Codex's settings into `hosts.codex` with `schemaVersion: 2`, and leaves the top level and other hosts untouched.
 - `HONCHO_PEER_NAME`, `HONCHO_WORKSPACE`, `HONCHO_AI_PEER` and `HONCHO_BASE_URL` override the file. In 0.1.x a `peerName` in the file won over `HONCHO_PEER_NAME`.
@@ -27,7 +28,6 @@
 
 - Memory no longer stops silently when Codex has no usable sign-in. When the only sign-in on file is the honcho CLI's own browser sign-in, `status` and session start say: "Honcho CLI is signed in through your browser. Codex needs its own sign-in: run `codex-honcho login`." When the Codex sign-in expires and cannot be refreshed, the hooks say so once, and turns stay queued until you sign in again.
 - A self-hosted setup no longer sends its API key to `mcp.honcho.dev`. Thanks to @asdf8675309 (#29) for the first fix.
-- Shell tool observations keep only the program name or a build/test action, not the command's arguments, which can hold keys or file contents.
 - Codex-injected context (`AGENTS.md` instructions, `<environment_context>`, `<recommended_plugins>` and the other injected blocks) is filtered per block instead of only at the start of the message, so it is no longer saved as something the user said. Thanks to @ruslanvasylev (#27).
 - Pending messages are retried when a chat ends (`SessionEnd`), even after an interrupted turn.
 

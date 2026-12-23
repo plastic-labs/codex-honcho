@@ -13,7 +13,7 @@ export function codexHome(): string {
 export const DEFAULT_HOOKS_PATH = join(codexHome(), "hooks.json");
 export const DEFAULT_CONFIG_PATH = join(codexHome(), "config.toml");
 
-// Our own dispatch verbs — the codex-honcho entrypoint routes each to a handler.
+// Our own dispatch verbs. `observe` is kept so a reinstall removes the old PostToolUse hook.
 export const HOOK_VERBS = ["recall", "prompt", "observe", "writeback"] as const;
 export type HookVerb = (typeof HOOK_VERBS)[number];
 
@@ -49,12 +49,6 @@ function hookGroupsFor(invoke: (verb: HookVerb) => string): Record<string, HookG
     UserPromptSubmit: [
       {
         hooks: [{ type: "command", command: invoke("prompt"), timeout: 20 }],
-      },
-    ],
-    PostToolUse: [
-      {
-        matcher: "*",
-        hooks: [{ type: "command", command: invoke("observe"), timeout: 10 }],
       },
     ],
     Stop: [
