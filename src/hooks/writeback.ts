@@ -1,5 +1,6 @@
 import { codexVersion, resolveProject, memoryKey, SignInExpired, type Config } from "../config.ts";
 import { expiredSignInNotice } from "../auth.ts";
+import { outOfCredits, pauseNotice } from "../credits.ts";
 import type { HookResult } from "./output.ts";
 import { migrateLegacyCursor, readRollout, type Turn } from "../transcript/codex.ts";
 import { withTranscriptLock, hasCursor, readCursorState, writeCursor, selectNewTurns } from "../cursor.ts";
@@ -73,12 +74,15 @@ export async function writeback(input: WritebackInput): Promise<HookResult> {
     if (id) await withTranscriptLock(id, () => capture(key, path, markLive(config, id, key, path)));
     else capture(key, path);
   }
+  let notice: string | null = null;
   try {
-    await drain(config, cwd, id, { model: input.model, hostVersion: codexVersion(path) });
+    const sent = await drain(config, cwd, id, { model: input.model, hostVersion: codexVersion(path) });
+    if (sent) notice = pauseNotice(key);
   } catch (e) {
-    if (!(e instanceof SignInExpired)) throw e;
-    const notice = expiredSignInNotice(e.credential);
-    return notice ? { systemMessage: notice } : "";
+    const reason = outOfCredits(e);
+    if (reason) notice = pauseNotice(key, reason);
+    else if (e instanceof SignInExpired) notice = expiredSignInNotice(e.credential);
+    else throw e;
   }
-  return "";
+  return notice ? { systemMessage: notice } : "";
 }

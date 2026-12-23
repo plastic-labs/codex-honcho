@@ -3,6 +3,7 @@ import { isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
 import { codexHome } from "./connectors/codex.ts";
 import { codexVersion, loadConfig, memoryKey, sessionName } from "./config.ts";
+import { outOfCredits } from "./credits.ts";
 import { legacyKey } from "./session.ts";
 import { hasCursor, readCursor, selectNewTurns, withTranscriptLock } from "./cursor.ts";
 import { captureTurns } from "./hooks/writeback.ts";
@@ -81,9 +82,10 @@ export async function importRollouts(args: string[], log = console.log) {
         if (!(await drain(config, cwd, id, { hostVersion: codexVersion(path) }))) throw new Error("Queue busy");
       }
       counts.transcripts++;
-    } catch {
+    } catch (e) {
       counts.failed++;
-      log(`Could not import ${path}. Retry with the same options to resume.`);
+      const reason = outOfCredits(e);
+      log(`Could not import ${path}. ${reason ? `${reason} ` : ""}Retry with the same options to resume.`);
     }
   }
   log(

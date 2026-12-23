@@ -9,6 +9,7 @@ import {
 } from "./config.ts";
 import { sessionScopes } from "./session.ts";
 import { apiOrigin, ENV_FIELDS, STRATEGIES } from "./settings.ts";
+import { pauseReason } from "./credits.ts";
 import { pendingCount } from "./queue.ts";
 
 export function status(cwd: string, id = process.env.CODEX_THREAD_ID, project = resolveProject(cwd)) {
@@ -36,6 +37,7 @@ export function status(cwd: string, id = process.env.CODEX_THREAD_ID, project = 
       sessionUrl: honchoSessionUrl(config, session),
       scopes: sessionScopes(config, cwd),
       pending: id ? pendingCount(memoryKey(config, cwd, id)) : null,
+      paused: (id && pauseReason(memoryKey(config, cwd, id))) || null,
     },
   };
 }

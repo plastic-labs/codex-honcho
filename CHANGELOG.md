@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The plugin now says when your Honcho account is out of credits. You see one line when memory pauses, with Honcho's reason and the billing link, and one when it is saving again. Messages from a paused chat are kept and sent when that chat can save again. `codex-honcho status` shows the reason too.
+- The Honcho tools pass on Honcho's own message when the account is out of credits.
+
 ## 0.2.0
 
 ### Added
