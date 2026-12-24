@@ -3,6 +3,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { resolveProject } from "./config.ts";
+import { outOfCredits } from "./credits.ts";
 import { clientFor } from "./memory.ts";
 import { status, setSetting, FIELDS } from "./status.ts";
 import { PLUGIN_VERSION } from "./version.ts";
@@ -333,6 +334,8 @@ export async function runMcpServer(cwd: string = process.cwd()): Promise<void> {
           return { content: [{ type: "text", text: `Unknown tool: ${params.name}` }], isError: true };
       }
     } catch (error) {
+      const credits = outOfCredits(error);
+      if (credits) return failure(credits);
       const code = error instanceof HonchoError && error.status ? " (HTTP " + error.status + ")" : "";
       return failure("Honcho request failed" + code + ". Check get_config and the server connection.");
     }

@@ -194,6 +194,7 @@ async function main() {
           `session: ${c.session ?? "unknown"} (${c.sessionStrategy})\nscopes: ${c.scopes.join(", ")}\nsave messages: ${c.saveMessages}`,
         );
         if (c.pending !== null) console.log(`queue: ${c.pending} pending upload`);
+        if (c.paused) console.log(`memory is paused: ${c.paused}`);
         if (c.sessionUrl) console.log(`view in Honcho: ${c.sessionUrl}`);
       }
       break;
